@@ -24,7 +24,7 @@ qtlplot = "qtlseq.cli:main_qtlplot"
 
 [project.urls]
 Homepage = "https://github.com/YuSugihara/QTL-seq"
-Viewer = "https://yusugihara.github.io/qtlseq-viewer/"
+Viewer = "https://yusugihara.github.io/SNPindexViewer/"
 
 [tool.setuptools.packages.find]
 include = ["qtlseq*"]
