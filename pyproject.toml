@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qtlseq"
+dynamic = ["version"]
+description = "QTL-seq: bulked segregant analysis pipeline for identifying quantitative trait loci"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.9"
+authors = [
+    { name = "Yu Sugihara", email = "sugihara.yu.85s@kyoto-u.jp" }
+]
+dependencies = [
+    "matplotlib",
+    "numpy",
+    "pandas",
+]
+
+[project.scripts]
+qtlseq = "qtlseq.cli:main_qtlseq"
+qtlplot = "qtlseq.cli:main_qtlplot"
+
+[project.urls]
+Homepage = "https://github.com/YuSugihara/QTL-seq"
+Viewer = "https://yusugihara.github.io/qtlseq-viewer/"
+
+[tool.setuptools.packages.find]
+include = ["qtlseq*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "qtlseq.__version__" }

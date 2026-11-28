@@ -1,19 +1,17 @@
 name: qtlseq
 channels:
-  - bioconda
   - conda-forge
-  - defaults
+  - bioconda
 dependencies:
-  - python>=3.8
-  - bwa
+  - python>=3.9
+  - minibwa
   - samtools
   - bcftools
   - htslib
-  - snpeff
-  - trimmomatic
+  - fastp
   - matplotlib
   - numpy
   - pandas
   - pip
   - pip:
-      - -e .
+      - .
