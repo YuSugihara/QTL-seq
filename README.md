@@ -2,7 +2,7 @@
 
 [![GitHub release](https://img.shields.io/github/v/release/YuSugihara/QTL-seq.svg)](https://github.com/YuSugihara/QTL-seq/releases)
 [![DOI](https://img.shields.io/badge/DOI-10.7717%2Fpeerj.13170-blue.svg)](https://doi.org/10.7717/peerj.13170)
-[![Viewer](https://img.shields.io/badge/Viewer-qtlseq--viewer-orange.svg)](https://yusugihara.github.io/qtlseq-viewer/)
+[![Viewer](https://img.shields.io/badge/Viewer-SNPindexViewer-orange.svg)](https://yusugihara.github.io/SNPindexViewer/)
 
 <img src="https://github.com/YuSugihara/QTL-seq/blob/master/images/1_logo.png" width="200" alt="QTL-seq logo">
 
@@ -49,7 +49,7 @@ qtlseq -r reference.fasta \
        -n1 20 -n2 20 -g genes.gff3 -t 8 -o results_qtlseq
 ```
 
-Explore `results_qtlseq` offline in your browser with **[qtlseq-viewer](https://yusugihara.github.io/qtlseq-viewer/)**.
+Explore `results_qtlseq` offline in your browser with **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)** (or run the local `snpindex-viewer` CLI).
 
 ---
 
@@ -259,6 +259,7 @@ Inside `OUT_DIR` (identical result structure for both `qtlseq` and `qtlplot`):
 
 ---
 
-## Interactive Viewer (GitHub Pages)
-Inspect `OUT_DIR` (or `tables/snp_index.tsv` + `tables/sliding_window.tsv` + optional `vcf/qtlseq.annotated.vcf.gz`) directly in your browser with zero server uploads — filter `HIGH`/`MODERATE` candidate variants, zoom into QTL intervals, and export PNG/SVG figures or a self-contained offline HTML report:
-- **[qtlseq-viewer](https://yusugihara.github.io/qtlseq-viewer/)**
+## Interactive Viewer (GitHub Pages & Local CLI)
+Inspect `OUT_DIR` (or `tables/snp_index.tsv` + `tables/sliding_window.tsv` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly in your browser with zero server uploads — filter `HIGH`/`MODERATE` candidate variants, zoom into QTL intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures or a self-contained offline HTML report:
+- Web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
+- Source & local CLI (`snpindex-viewer OUT_DIR`): **[YuSugihara/SNPindexViewer](https://github.com/YuSugihara/SNPindexViewer)**

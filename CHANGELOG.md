@@ -24,7 +24,7 @@ All notable changes to **QTL-seq** are documented in this file.
 - **Automated reporting & summaries**: Writes `tables/filter_summary.tsv`, `candidates/candidate_regions.tsv`, `candidates/candidate_variants.tsv` (with alleles and gene/impact annotations), and top-level `summary.json`.
 - **Workflow & plotting controls**: Added `--resume` state validation, thread-independent `--seed`, `--minibwa-low-mem`, `--chroms`, `--max-contigs`, `--min-contig-len`, and automatic `--dpi` clamping for large figures.
 - **Public Python library API**: Exported `PipelineConfig`, `PlotConfig`, `run_full_pipeline`, `run_plot_pipeline`, `VariantAnnotator`, `VariantFilter`, `collect_fastq_metrics`, `collect_bam_metrics`, and `diagnose_parameters`.
-- **Interactive web viewer**: Added client-side browser exploration via [qtlseq-viewer](https://yusugihara.github.io/qtlseq-viewer/).
+- **Interactive viewer (`SNPindexViewer`)**: Added client-side browser and local CLI exploration via [SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/) ([repository](https://github.com/YuSugihara/SNPindexViewer)).
 
 ### Improved
 - Natural chromosome ordering (`chr1`, `chr2`, ..., `chr10`), low-memory streaming FASTA handling in GFF3/GTF annotation (including GTF `stop_codon`, splice-core priority, and inframe indel stop checks), BAM-only execution without requiring an aligner, and vectorized null simulation with $O(N + W)$ sliding-window smoothing (Python >= 3.9).
