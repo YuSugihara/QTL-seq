@@ -47,7 +47,7 @@
     const th = level === "p99"
       ? (two ? Math.abs(v.p99) : v.p99)
       : (two ? Math.abs(v.p95) : v.p95);
-    return val >= th;
+    return val > th + 1e-12;
   }
 
   function renderPeaks(container, intervals, dataset, onSelectInterval) {

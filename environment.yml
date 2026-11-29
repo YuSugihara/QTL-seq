@@ -4,11 +4,11 @@ channels:
   - bioconda
 dependencies:
   - python>=3.9
-  - minibwa
-  - samtools
-  - bcftools
-  - htslib
-  - fastp
+  - minibwa>=0.2
+  - samtools>=1.17
+  - bcftools>=1.17
+  - htslib>=1.17
+  - fastp>=0.23
   - matplotlib
   - numpy
   - pandas

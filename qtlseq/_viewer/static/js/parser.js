@@ -269,7 +269,9 @@
         gene: c[idxMap.GENE] || "",
         hgvsC: c[idxMap.HGVS_C] || "",
         hgvsP: c[idxMap.HGVS_P] || "",
-        cultivarGt: idxMap.CULTIVAR_GT !== undefined ? (c[idxMap.CULTIVAR_GT] || "") : "",
+        cultivarGt: idxMap.CULTIVAR_GT !== undefined
+          ? (c[idxMap.CULTIVAR_GT] || "")
+          : (idxMap.PARENT_GT !== undefined ? (c[idxMap.PARENT_GT] || "") : ""),
       };
       if (vtype) byKey.set(`${chrom}\t${pos}\t${vtype}`, rec);
       if (!byKey.has(`${chrom}\t${pos}`)) byKey.set(`${chrom}\t${pos}`, rec);
@@ -758,15 +760,122 @@
     return byChr;
   }
 
+  const _COMPACT_IMPACTS = [null, "HIGH", "MODERATE", "LOW", "MODIFIER"];
+  const _COMPACT_IMPACT_MAP = { HIGH: 1, MODERATE: 2, LOW: 3, MODIFIER: 4 };
+
+  function _impToCode(imp) {
+    if (!imp) return 0;
+    const code = _COMPACT_IMPACT_MAP[String(imp).toUpperCase()];
+    return code !== undefined ? code : String(imp);
+  }
+
+  function _codeToImp(code) {
+    if (code === 0 || code === null || code === undefined || code === "") return null;
+    if (typeof code === "number") return _COMPACT_IMPACTS[code] ?? null;
+    return String(code);
+  }
+
+  function encodeVariantsCompact(variants, tool, chroms) {
+    const chromIndex = new Map();
+    const chList = Array.isArray(chroms) ? chroms : [];
+    for (let i = 0; i < chList.length; i++) chromIndex.set(chList[i], i);
+    const qtl = tool === "qtlseq";
+    const rows = [];
+    for (let i = 0; i < (variants || []).length; i++) {
+      const v = variants[i];
+      let cIdx = chromIndex.get(v.chrom);
+      if (cIdx === undefined) {
+        cIdx = chList.length;
+        chList.push(v.chrom);
+        chromIndex.set(v.chrom, cIdx);
+      }
+      const isIndel = v.variant === "indel" ? 1 : 0;
+      const impCode = _impToCode(v.impact);
+      const row = qtl
+        ? [cIdx, v.pos, isIndel, impCode, v.bulk1Depth, v.bulk2Depth, v.p99, v.p95, v.bulk1Idx, v.bulk2Idx, v.delta]
+        : [cIdx, v.pos, isIndel, impCode, v.depth, v.p99, v.p95, v.snpIndex];
+      if (v.ref || v.alt || v.effect || v.gene || v.hgvsC || v.hgvsP || v.cultivarGt) {
+        row.push([v.ref || "", v.alt || "", v.effect || "", v.gene || "", v.hgvsC || "", v.hgvsP || "", v.cultivarGt || ""]);
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function decodeVariantsCompact(rows, tool, chroms) {
+    const qtl = tool === "qtlseq";
+    const chList = Array.isArray(chroms) ? chroms : [];
+    const baseLen = qtl ? 11 : 8;
+    const out = [];
+    for (let i = 0; i < (rows || []).length; i++) {
+      const r = rows[i];
+      if (!Array.isArray(r) || r.length < baseLen) continue;
+      const chrom = typeof r[0] === "number" ? (chList[r[0]] ?? String(r[0])) : String(r[0]);
+      const pos = Number(r[1]);
+      const variant = r[2] === 1 ? "indel" : "snp";
+      const impact = _codeToImp(r[3]);
+      const ann = r.length > baseLen && Array.isArray(r[baseLen]) ? r[baseLen] : null;
+      if (qtl) {
+        const b1d = Number(r[4]);
+        const b2d = Number(r[5]);
+        const delta = Number(r[10]);
+        out.push({
+          chrom,
+          pos,
+          variant,
+          impact,
+          depth: Math.round((b1d + b2d) / 2),
+          bulk1Depth: b1d,
+          bulk2Depth: b2d,
+          p99: Number(r[6]),
+          p95: Number(r[7]),
+          bulk1Idx: Number(r[8]),
+          bulk2Idx: Number(r[9]),
+          delta,
+          snpIndex: delta,
+          ref: ann ? (ann[0] || "") : "",
+          alt: ann ? (ann[1] || "") : "",
+          effect: ann ? (ann[2] || "") : "",
+          gene: ann ? (ann[3] || "") : "",
+          hgvsC: ann ? (ann[4] || "") : "",
+          hgvsP: ann ? (ann[5] || "") : "",
+          cultivarGt: ann ? (ann[6] || "") : "",
+        });
+      } else {
+        const idx = Number(r[7]);
+        out.push({
+          chrom,
+          pos,
+          variant,
+          impact,
+          depth: Number(r[4]),
+          p99: Number(r[5]),
+          p95: Number(r[6]),
+          snpIndex: idx,
+          delta: idx,
+          ref: ann ? (ann[0] || "") : "",
+          alt: ann ? (ann[1] || "") : "",
+          effect: ann ? (ann[2] || "") : "",
+          gene: ann ? (ann[3] || "") : "",
+          hgvsC: ann ? (ann[4] || "") : "",
+          hgvsP: ann ? (ann[5] || "") : "",
+          cultivarGt: ann ? (ann[6] || "") : "",
+        });
+      }
+    }
+    return out;
+  }
+
   function toSerializable(dataset) {
+    const chroms = Array.isArray(dataset.chroms) ? [...dataset.chroms] : [];
     return {
       tool: dataset.tool,
       version: dataset.version,
       name: dataset.name,
       summary: dataset.summary,
       qc: dataset.qc,
-      variants: dataset.variants,
-      chroms: dataset.chroms,
+      variantsCompact: encodeVariantsCompact(dataset.variants, dataset.tool, chroms),
+      chroms,
       primaryChroms: dataset.primaryChroms,
       otherChroms: dataset.otherChroms,
       chromLengths: dataset.chromLengths,
@@ -778,8 +887,11 @@
   }
 
   function fromSerializable(obj) {
+    const variants = Array.isArray(obj.variantsCompact)
+      ? decodeVariantsCompact(obj.variantsCompact, obj.tool, obj.chroms)
+      : (obj.variants || []);
     const chromCounts = new Map();
-    for (const v of obj.variants || []) {
+    for (const v of variants) {
       chromCounts.set(v.chrom, (chromCounts.get(v.chrom) || 0) + 1);
     }
     const genesByChr = Array.isArray(obj.genesCompact)
@@ -787,6 +899,7 @@
       : new Map(obj.genes || []);
     return {
       ...obj,
+      variants,
       chromCounts,
       genesByChr,
       apiGffAvailable: false,
@@ -829,6 +942,8 @@
     naturalCompareChrom,
     encodeGenesCompact,
     decodeGenesCompact,
+    encodeVariantsCompact,
+    decodeVariantsCompact,
     toSerializable,
     fromSerializable,
     uint8ToBase64,

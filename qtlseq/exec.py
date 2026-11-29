@@ -112,3 +112,43 @@ def run_pipeline(cmds, log_path, append=True):
         for status in reversed(statuses):
             if status != 0:
                 raise sbp.CalledProcessError(status, format_pipeline(cmd_list))
+
+
+def _query_tool_version(tool):
+    exe = shutil.which(tool)
+    if not exe:
+        return None
+    if tool == 'minibwa':
+        cmd = [exe, 'version']
+    elif tool == 'fastp':
+        cmd = [exe, '--version']
+    elif tool in ('samtools', 'bcftools', 'tabix', 'bgzip'):
+        cmd = [exe, '--version']
+    elif tool == 'bwa-mem2':
+        cmd = [exe, 'version']
+    else:
+        cmd = [exe]
+    try:
+        res = sbp.run(cmd, capture_output=True, text=True, timeout=5, check=False)
+        text = (res.stdout or '') + '\n' + (res.stderr or '')
+        for line in text.splitlines():
+            clean = line.strip()
+            if not clean:
+                continue
+            if tool == 'bwa' and not clean.lower().startswith('version:'):
+                continue
+            return clean
+    except Exception:
+        pass
+    return 'present'
+
+
+def collect_tool_versions(tools):
+    """Return mapping of external executable names to detected version strings."""
+    versions = {}
+    for tool in tools:
+        if tool and tool not in versions:
+            ver = _query_tool_version(tool)
+            if ver is not None:
+                versions[tool] = ver
+    return versions

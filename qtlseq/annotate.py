@@ -130,7 +130,6 @@ def _index_fasta_fai(fasta_path):
     line_width = 0
     with open(fasta_path, 'rb') as fh:
         while True:
-            pos = fh.tell()
             raw = fh.readline()
             if not raw:
                 break
@@ -216,6 +215,8 @@ class TranscriptModel:
         self.introns = []
         self.cds_seq = ''
         self.cds_len = 0
+        self.first_phase = 0
+        self.has_valid_start = False
         self._cds_tx_segs = []  # [(g_start, g_end, cds_offset_start, cds_offset_end), ...] in tx order
 
     def _append_uncovered_stop_codons(self):
@@ -310,6 +311,8 @@ class TranscriptModel:
 
         self.cds_seq = ''.join(pieces)
         self.cds_len = len(self.cds_seq)
+        self.first_phase = phase
+        self.has_valid_start = self.cds_seq.startswith('ATG')
         self._cds_tx_segs = tx_segs
 
     def cds_offset_for_pos(self, pos1):
@@ -504,7 +507,7 @@ class VariantAnnotator:
         aa_total = max(1, tx.cds_len // 3)
         pos_aa = codon_idx + 1
 
-        if codon_idx == 0 and ref_aa != alt_aa:
+        if tx.has_valid_start and codon_idx == 0 and ref_aa != alt_aa:
             conseq, impact = 'start_lost', 'HIGH'
         elif ref_aa == '*' and alt_aa != '*':
             conseq, impact = 'stop_lost', 'HIGH'
@@ -563,7 +566,7 @@ class VariantAnnotator:
                 mut_cds = tx.cds_seq[:ins_idx] + alt_tx + tx.cds_seq[ins_idx:]
                 ref_aas = _translate_seq(tx.cds_seq)
                 mut_aas = _translate_seq(mut_cds)
-                start_codon_hit = (0 < ins_idx < 3) and (not mut_aas or ref_aas[:1] != mut_aas[:1])
+                start_codon_hit = tx.has_valid_start and (0 < ins_idx < 3) and (not mut_aas or ref_aas[:1] != mut_aas[:1])
                 ref_has_stop = bool(ref_aas and ref_aas[-1] == '*')
                 mut_tail_stop = bool(mut_aas and mut_aas[-1] == '*')
                 stop_codon_start = ((tx.cds_len // 3) - 1) * 3
@@ -639,7 +642,7 @@ class VariantAnnotator:
             mut_cds = tx.cds_seq[:first_idx] + alt_tx + tx.cds_seq[last_idx + 1:]
             ref_aas = _translate_seq(tx.cds_seq)
             mut_aas = _translate_seq(mut_cds)
-            start_codon_hit = first_idx < 3 and (not mut_aas or ref_aas[:1] != mut_aas[:1])
+            start_codon_hit = tx.has_valid_start and first_idx < 3 and (not mut_aas or ref_aas[:1] != mut_aas[:1])
             ref_has_stop = tx.cds_len >= 3 and ref_aas and ref_aas[-1] == '*'
             mut_tail_stop = bool(mut_aas and mut_aas[-1] == '*')
             stop_codon_start = ((tx.cds_len // 3) - 1) * 3
@@ -740,6 +743,11 @@ class VariantAnnotator:
     def annotate_variant(self, chrom, pos1, raw_ref, raw_alt):
         """Return a comma-joined SnpEff-style ANN string for a single biallelic variant."""
         safe_alt = _sanitize_ann(raw_alt)
+        alt_clean = raw_alt.strip()
+        if alt_clean in ('*', '.') or (alt_clean.startswith('<') and alt_clean.endswith('>')):
+            return '{}|sequence_variant|MODIFIER|||sequence_variant|{}|||||||||'.format(
+                safe_alt, _sanitize_ann(chrom)
+            )
         v_pos, v_ref, v_alt = _normalize_allele(pos1, raw_ref, raw_alt)
         span_start = v_pos
         span_end = v_pos + max(1, len(v_ref)) - 1
@@ -784,7 +792,7 @@ class VariantAnnotator:
         ann_entries.sort(key=lambda item: (IMPACT_RANK.get(item[1], 99), item[2], 0 if item[3] else 1))
         return ','.join(entry for entry, _, _, _ in ann_entries)
 
-    def annotate_vcf(self, in_vcf, out_vcf_gz):
+    def annotate_vcf(self, in_vcf, out_vcf_gz, stats_out=None):
         """Annotate all records in in_vcf and write gzipped/bgzipped VCF to out_vcf_gz."""
         os.makedirs(os.path.dirname(os.path.abspath(out_vcf_gz)), exist_ok=True)
         has_bgzip = shutil.which('bgzip') is not None
@@ -846,6 +854,9 @@ class VariantAnnotator:
                     ref_mismatches, ref_checked, os.path.basename(self.ref_fasta)
                 )
             )
+        if isinstance(stats_out, dict):
+            stats_out['ref_checked'] = int(ref_checked)
+            stats_out['ref_mismatches'] = int(ref_mismatches)
 
         if has_bgzip and out_vcf_gz.endswith('.gz'):
             sbp.run(['bgzip', '-f', plain_out], check=True)
@@ -857,14 +868,14 @@ class VariantAnnotator:
         return out_vcf_gz
 
 
-def run_gff_annotation(in_vcf, ref_fasta, gff_path, out_dir, prefix):
+def run_gff_annotation(in_vcf, ref_fasta, gff_path, out_dir, prefix, stats_out=None):
     """Run built-in pure-Python GFF3/GTF annotation and return path to annotated VCF."""
     os.makedirs(out_dir, exist_ok=True)
     out_vcf = os.path.join(out_dir, '{}.annotated.vcf.gz'.format(prefix))
     print(timestamp(), 'Annotating variants using GFF/GTF ({}).'.format(os.path.basename(gff_path)), flush=True)
     try:
         annotator = VariantAnnotator(ref_fasta, gff_path)
-        annotator.annotate_vcf(in_vcf, out_vcf)
+        annotator.annotate_vcf(in_vcf, out_vcf, stats_out=stats_out)
     except Exception as exc:
         sys.stderr.write(
             '{} Error: GFF/GTF variant annotation failed: {}\n\n'.format(timestamp(), exc)

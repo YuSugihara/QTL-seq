@@ -59,7 +59,7 @@
       const cmp = twoSided ? Math.abs(valNum) : valNum;
       const c99 = twoSided ? Math.abs(v.p99) : v.p99;
       const c95 = twoSided ? Math.abs(v.p95) : v.p95;
-      const sig = cmp >= c99 ? "p99" : (cmp >= c95 ? "p95" : "ns");
+      const sig = cmp > c99 + 1e-12 ? "p99" : (cmp > c95 + 1e-12 ? "p95" : "ns");
       const imp = v.impact || "";
       const cols = qtl
         ? [v.chrom, v.pos, v.variant, v.ref, v.alt, imp, v.effect, v.gene, v.hgvsC, v.hgvsP, v.bulk1Depth, v.bulk2Depth, v.bulk1Idx.toFixed(4), v.bulk2Idx.toFixed(4), v.delta.toFixed(4), v.p95.toFixed(4), v.p99.toFixed(4), sig]
@@ -75,10 +75,34 @@
   }
 
   function scrubLocalString(str) {
+    const baseOf = (p) => {
+      const cleaned = String(p || "").replace(/[\\/]+$/, "");
+      const parts = cleaned.split(/[\\/]/).filter(Boolean);
+      return parts.length ? parts[parts.length - 1] : "path";
+    };
     return String(str)
-      .replace(/(?:\/[A-Za-z0-9._-]+)+\/([A-Za-z0-9._-]+(?:\.(?:fa|fasta|fna|gff3?|gtf|vcf|tsv|bam|fastq|fq)(?:\.gz|\.bgz)?|\/))/gi, "$1")
-      .replace(/(?:\/(?:Users|home|Volumes|tmp|var|mnt|scratch|data)\/[^\s'"]+)/g, (m) => m.split("/").pop() || "path")
-      .replace(/(?:[A-Za-z]:\\(?:[^\s'"]+\\)+)([^\s'"]+)/g, "$1");
+      .replace(/(^|[\s=,])'((?:\/|[A-Za-z]:\\)[^'\r\n]+)'/g, (m, pfx, p) => `${pfx}'${baseOf(p)}'`)
+      .replace(/(^|[\s=,])"((?:\/|[A-Za-z]:\\)[^"\r\n]+)"/g, (m, pfx, p) => `${pfx}"${baseOf(p)}"`)
+      .replace(/(^|[\s=,'"])((?:\/[^/\s'",]+){2,}\/?)/g, (m, pfx, p) => `${pfx}${baseOf(p)}`)
+      .replace(/(?:[A-Za-z]:\\(?:[^\s'"\\]+\\)+)([^\s'"]+)/g, "$1");
+  }
+
+  const _PATH_KEYS = new Set([
+    "vcf", "out", "ref", "gff", "adapter", "cultivar", "wt_bulk", "bulk",
+    "parent", "parent2", "bulk1", "bulk2", "path",
+  ]);
+
+  function _scrubPathVal(val) {
+    if (typeof val !== "string") return scrubLocalPaths(val);
+    if (val.includes(",") && (val.includes("/") || val.includes("\\"))) {
+      return val.split(",").map((part) => _scrubPathVal(part.trim())).join(",");
+    }
+    if (val.includes("/") || val.includes("\\")) {
+      const cleaned = val.replace(/[\\/]+$/, "");
+      const parts = cleaned.split(/[\\/]/).filter(Boolean);
+      return parts.length ? parts[parts.length - 1] : "path";
+    }
+    return scrubLocalString(val);
   }
 
   function scrubLocalPaths(obj) {
@@ -88,7 +112,11 @@
     if (typeof obj === "object") {
       const out = {};
       for (const [k, v] of Object.entries(obj)) {
-        out[k] = scrubLocalPaths(v);
+        if (_PATH_KEYS.has(k)) {
+          out[k] = Array.isArray(v) ? v.map(_scrubPathVal) : _scrubPathVal(v);
+        } else {
+          out[k] = scrubLocalPaths(v);
+        }
       }
       return out;
     }

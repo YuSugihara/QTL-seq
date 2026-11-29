@@ -11,6 +11,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 
 _PREFIX_RE = re.compile(r"^(?:gene|transcript|mRNA|CDS|exon):", re.IGNORECASE)
 _GTF_ATTR_RE = re.compile(r'(\w+)\s+"([^"]+)"')
@@ -23,13 +24,19 @@ _VALID_GFF_EXTS = (
     ".gff.bgz", ".gff3.bgz", ".gtf.bgz",
 )
 _IMPACT_RANK = {"HIGH": 4, "MODERATE": 3, "LOW": 2, "MODIFIER": 1}
+_COMPACT_IMPACT_CODE = {"HIGH": 1, "MODERATE": 2, "LOW": 3, "MODIFIER": 4}
+_DEFAULT_MAX_JSON_BYTES = 250 * 1024 * 1024
 
-_ABS_FILE_PATH_RE = re.compile(
-    r"(?:/[A-Za-z0-9._-]+)+/([A-Za-z0-9._-]+(?:\.(?:fa|fasta|fna|gff3?|gtf|vcf|tsv|bam|fastq|fq)(?:\.gz|\.bgz)?|/))",
-    re.IGNORECASE,
-)
-_ROOT_DIR_PATH_RE = re.compile(r"/(?:Users|home|Volumes|tmp|var|mnt|scratch|data)/[^\s'\"]+")
-_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s'\"]+\\)+([^\s'\"]+)")
+_QUOTED_SINGLE_PATH_RE = re.compile(r"(^|[\s=,])'((?:\/|[A-Za-z]:\\)[^'\r\n]+)'")
+_QUOTED_DOUBLE_PATH_RE = re.compile(r'(^|[\s=,])"((?:\/|[A-Za-z]:\\)[^"\r\n]+)"')
+_POSIX_MULTI_PATH_RE = re.compile(r"(^|[\s=,'\"])((?:/[^/\s'\",]+){2,}/?)")
+_ROOT_SINGLE_PATH_RE = re.compile(r"(^|[\s=,'\"])(/(?:Users|home|Volumes|tmp|var|mnt|scratch|data)/[^\s'\",]+)")
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s'\"\\]+\\)+([^\s'\"\\]+)")
+_PATH_KEYS = frozenset({
+    "vcf", "out", "ref", "gff", "adapter", "cultivar", "wt_bulk", "bulk",
+    "parent", "parent2", "bulk1", "bulk2", "path",
+})
+_CMD_KEYS = frozenset({"reproducible_command", "command"})
 
 
 def _clean_id(val):
@@ -64,10 +71,50 @@ def _natural_chrom_key(chrom):
     return (1, 0.0, nat)
 
 
+def _path_basename(p):
+    cleaned = str(p or "").rstrip("/\\")
+    if not cleaned:
+        return "path"
+    if "\\" in cleaned and "/" not in cleaned:
+        parts = [tok for tok in cleaned.split("\\") if tok]
+        return parts[-1] if parts else "path"
+    parts = [tok for tok in re.split(r"[\\/]+", cleaned) if tok]
+    return parts[-1] if parts else "path"
+
+
+def _scrub_path_token(val):
+    if not isinstance(val, str):
+        return scrub_local_paths(val)
+    if "," in val and ("/" in val or "\\" in val):
+        return ",".join(_scrub_path_token(part.strip()) for part in val.split(","))
+    if "/" in val or re.match(r"^[A-Za-z]:\\", val):
+        return _path_basename(val)
+    return _scrub_local_string(val)
+
+
+def _scrub_command_string(text):
+    raw = str(text)
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        return _scrub_local_string(raw)
+    out = []
+    for tok in tokens:
+        if "=" in tok and not tok.startswith("-"):
+            out.append(shlex.quote(_scrub_local_string(tok)))
+        elif "/" in tok or re.match(r"^[A-Za-z]:\\", tok):
+            out.append(shlex.quote(_scrub_path_token(tok)))
+        else:
+            out.append(shlex.quote(_scrub_local_string(tok)))
+    return " ".join(out)
+
+
 def _scrub_local_string(text):
     s = str(text)
-    s = _ABS_FILE_PATH_RE.sub(r"\1", s)
-    s = _ROOT_DIR_PATH_RE.sub(lambda m: m.group(0).rstrip("/").rsplit("/", 1)[-1] or "path", s)
+    s = _QUOTED_SINGLE_PATH_RE.sub(lambda m: f"{m.group(1)}'{_scrub_path_token(m.group(2))}'", s)
+    s = _QUOTED_DOUBLE_PATH_RE.sub(lambda m: f'{m.group(1)}"{_scrub_path_token(m.group(2))}"', s)
+    s = _POSIX_MULTI_PATH_RE.sub(lambda m: f"{m.group(1)}{_path_basename(m.group(2))}", s)
+    s = _ROOT_SINGLE_PATH_RE.sub(lambda m: f"{m.group(1)}{_path_basename(m.group(2))}", s)
     s = _WIN_PATH_RE.sub(r"\1", s)
     return s
 
@@ -81,7 +128,23 @@ def scrub_local_paths(obj):
     if isinstance(obj, list):
         return [scrub_local_paths(item) for item in obj]
     if isinstance(obj, dict):
-        return {k: scrub_local_paths(v) for k, v in obj.items()}
+        out = {}
+        for k, v in obj.items():
+            if k in _CMD_KEYS:
+                if isinstance(v, list):
+                    out[k] = [_scrub_path_token(item) if isinstance(item, str) else scrub_local_paths(item) for item in v]
+                elif isinstance(v, str):
+                    out[k] = _scrub_command_string(v)
+                else:
+                    out[k] = scrub_local_paths(v)
+            elif k in _PATH_KEYS:
+                if isinstance(v, list):
+                    out[k] = [_scrub_path_token(item) for item in v]
+                else:
+                    out[k] = _scrub_path_token(v)
+            else:
+                out[k] = scrub_local_paths(v)
+        return out
     return obj
 
 
@@ -263,8 +326,20 @@ def _read_json_safe(path):
         return None
 
 
+def _imp_to_code(impact):
+    if not impact:
+        return 0
+    return _COMPACT_IMPACT_CODE.get(str(impact).upper(), str(impact))
+
+
 def _parse_snp_index_tsv(path, tool_hint=None):
-    variants = []
+    rows = []
+    seen_chroms = []
+    chrom_to_raw_idx = {}
+    chrom_max_pos = {}
+    min_depth_obs = None
+    max_depth_obs = None
+    has_negative_idx = False
     has_impact = False
     detected_tool = tool_hint
     with _open_maybe_gzip(path) as fh:
@@ -280,9 +355,19 @@ def _parse_snp_index_tsv(path, tool_hint=None):
             except ValueError:
                 continue
 
+            chrom = cols[0]
+            raw_idx = chrom_to_raw_idx.get(chrom)
+            if raw_idx is None:
+                raw_idx = len(seen_chroms)
+                chrom_to_raw_idx[chrom] = raw_idx
+                seen_chroms.append(chrom)
+            if pos > chrom_max_pos.get(chrom, 0):
+                chrom_max_pos[chrom] = pos
+
             if not detected_tool:
                 detected_tool = "qtlseq" if len(cols) >= 10 else "mutmap"
 
+            is_indel = 1 if cols[2].strip().lower() == "indel" else 0
             if detected_tool == "qtlseq" or len(cols) >= 10:
                 impact = None
                 offset = 0
@@ -292,31 +377,19 @@ def _parse_snp_index_tsv(path, tool_hint=None):
                     offset = 1
                 b1d = int(round(float(cols[3 + offset])))
                 b2d = int(round(float(cols[4 + offset])))
+                p99 = float(cols[5 + offset])
+                p95 = float(cols[6 + offset])
                 b1_idx = float(cols[7 + offset])
                 b2_idx = float(cols[8 + offset])
                 delta = float(cols[9 + offset])
-                variants.append({
-                    "chrom": cols[0],
-                    "pos": pos,
-                    "variant": cols[2],
-                    "impact": impact,
-                    "depth": int(round((b1d + b2d) / 2.0)),
-                    "bulk1Depth": b1d,
-                    "bulk2Depth": b2d,
-                    "p99": float(cols[5 + offset]),
-                    "p95": float(cols[6 + offset]),
-                    "bulk1Idx": b1_idx,
-                    "bulk2Idx": b2_idx,
-                    "delta": delta,
-                    "snpIndex": delta,
-                    "ref": "",
-                    "alt": "",
-                    "gene": "",
-                    "effect": "",
-                    "hgvsC": "",
-                    "hgvsP": "",
-                    "cultivarGt": "",
-                })
+                min_depth_obs = b1d if min_depth_obs is None else min(min_depth_obs, b1d)
+                min_depth_obs = min(min_depth_obs, b2d)
+                max_depth_obs = b1d if max_depth_obs is None else max(max_depth_obs, b1d)
+                max_depth_obs = max(max_depth_obs, b2d)
+                rows.append([
+                    raw_idx, pos, is_indel, _imp_to_code(impact),
+                    b1d, b2d, p99, p95, b1_idx, b2_idx, delta,
+                ])
             else:
                 impact = None
                 offset = 0
@@ -324,26 +397,28 @@ def _parse_snp_index_tsv(path, tool_hint=None):
                     has_impact = True
                     impact = cols[3]
                     offset = 1
+                depth = int(round(float(cols[3 + offset])))
+                p99 = float(cols[4 + offset])
+                p95 = float(cols[5 + offset])
                 idx_val = float(cols[6 + offset])
-                variants.append({
-                    "chrom": cols[0],
-                    "pos": pos,
-                    "variant": cols[2],
-                    "impact": impact,
-                    "depth": int(round(float(cols[3 + offset]))),
-                    "p99": float(cols[4 + offset]),
-                    "p95": float(cols[5 + offset]),
-                    "snpIndex": idx_val,
-                    "delta": idx_val,
-                    "ref": "",
-                    "alt": "",
-                    "gene": "",
-                    "effect": "",
-                    "hgvsC": "",
-                    "hgvsP": "",
-                    "cultivarGt": "",
-                })
-    return variants, has_impact, (detected_tool or "mutmap")
+                if idx_val < 0:
+                    has_negative_idx = True
+                min_depth_obs = depth if min_depth_obs is None else min(min_depth_obs, depth)
+                max_depth_obs = depth if max_depth_obs is None else max(max_depth_obs, depth)
+                rows.append([
+                    raw_idx, pos, is_indel, _imp_to_code(impact),
+                    depth, p99, p95, idx_val,
+                ])
+    return (
+        rows,
+        seen_chroms,
+        chrom_max_pos,
+        min_depth_obs,
+        max_depth_obs,
+        has_negative_idx,
+        has_impact,
+        (detected_tool or "mutmap"),
+    )
 
 
 def _parse_candidate_variants_tsv(path):
@@ -394,7 +469,7 @@ def _parse_candidate_variants_tsv(path):
                 "gene": _col("GENE"),
                 "hgvsC": _col("HGVS_C"),
                 "hgvsP": _col("HGVS_P"),
-                "cultivarGt": _col("CULTIVAR_GT"),
+                "cultivarGt": _col("CULTIVAR_GT") or _col("PARENT_GT"),
             }
             if vtype:
                 by_key[f"{chrom}\t{pos_key}\t{vtype}"] = rec
@@ -575,6 +650,7 @@ def build_offline_html(
     contig_lengths=None,
     static_root=None,
     scrub_paths=True,
+    max_json_bytes=_DEFAULT_MAX_JSON_BYTES,
 ):
     """Build a self-contained single-file interactive SNPindexViewer HTML report."""
     if not out_dir or not os.path.isdir(out_dir):
@@ -597,56 +673,55 @@ def build_offline_html(
         qc = summary["qc"]
 
     tool_hint = str(summary["tool"]).lower() if isinstance(summary, dict) and summary.get("tool") else None
-    variants, has_impact, detected_tool = _parse_snp_index_tsv(snp_path, tool_hint=tool_hint)
-    if not variants:
+    (
+        variants_compact,
+        seen_chrom_list,
+        chrom_max_pos,
+        dp_min_obs,
+        dp_max_obs,
+        has_negative_idx,
+        has_impact,
+        detected_tool,
+    ) = _parse_snp_index_tsv(snp_path, tool_hint=tool_hint)
+    if not variants_compact:
         raise ValueError(f"No variant records found in {snp_path}")
 
     cand_meta = _parse_candidate_variants_tsv(cand_var_path)
-    kept_pos_keys = {f"{v['chrom']}\t{v['pos']}" for v in variants}
+    kept_pos_keys = {f"{seen_chrom_list[r[0]]}\t{r[1]}" for r in variants_compact}
     resolved_vcf = vcf_path or _find_best_vcf(out_dir)
     vcf_contigs, vcf_meta, vcf_has_ann = _parse_vcf_meta(resolved_vcf, kept_pos_keys)
     has_impact = bool(has_impact or vcf_has_ann or cand_meta)
 
-    max_pos_global = 0
-    chrom_max_pos = {}
-    seen_chroms = set()
-    for v in variants:
-        c = v["chrom"]
-        pos = v["pos"]
-        seen_chroms.add(c)
-        if pos > max_pos_global:
-            max_pos_global = pos
-        if pos > chrom_max_pos.get(c, 0):
-            chrom_max_pos[c] = pos
+    final_chroms = sorted(seen_chrom_list, key=_natural_chrom_key)
+    final_idx_by_chrom = {c: idx for idx, c in enumerate(final_chroms)}
+    remap_idx = [final_idx_by_chrom[c] for c in seen_chrom_list]
 
-        key_typed = f"{c}\t{pos}\t{str(v['variant']).lower()}"
-        key_pos = f"{c}\t{pos}"
+    max_pos_global = max(chrom_max_pos.values()) if chrom_max_pos else 0
+    for row in variants_compact:
+        chrom = seen_chrom_list[row[0]]
+        row[0] = remap_idx[row[0]]
+        pos = row[1]
+        vtype = "indel" if row[2] == 1 else "snp"
+        key_typed = f"{chrom}\t{pos}\t{vtype}"
+        key_pos = f"{chrom}\t{pos}"
         cm = cand_meta.get(key_typed) or cand_meta.get(key_pos)
-        if cm:
-            v["ref"] = cm["ref"] or v["ref"]
-            v["alt"] = cm["alt"] or v["alt"]
-            v["effect"] = cm["effect"] or v["effect"]
-            v["gene"] = cm["gene"] or v["gene"]
-            v["hgvsC"] = cm["hgvsC"] or v["hgvsC"]
-            v["hgvsP"] = cm["hgvsP"] or v["hgvsP"]
-            v["cultivarGt"] = cm["cultivarGt"] or v["cultivarGt"]
-            if not v["impact"] and cm["impact"]:
-                v["impact"] = cm["impact"]
-                has_impact = True
-
         vm = vcf_meta.get(key_typed) or vcf_meta.get(key_pos)
-        if vm:
-            v["ref"] = v["ref"] or vm["ref"]
-            v["alt"] = v["alt"] or vm["alt"]
-            v["gene"] = v["gene"] or vm["gene"]
-            v["effect"] = v["effect"] or vm["effect"]
-            v["hgvsC"] = v["hgvsC"] or vm["hgvsC"]
-            v["hgvsP"] = v["hgvsP"] or vm["hgvsP"]
-            if not v["impact"] and vm["impact"]:
-                v["impact"] = vm["impact"]
-                has_impact = True
+        if cm or vm:
+            ref_a = (cm["ref"] if cm else "") or (vm["ref"] if vm else "")
+            alt_a = (cm["alt"] if cm else "") or (vm["alt"] if vm else "")
+            effect = (cm["effect"] if cm else "") or (vm["effect"] if vm else "")
+            gene = (cm["gene"] if cm else "") or (vm["gene"] if vm else "")
+            hgvs_c = (cm["hgvsC"] if cm else "") or (vm["hgvsC"] if vm else "")
+            hgvs_p = (cm["hgvsP"] if cm else "") or (vm["hgvsP"] if vm else "")
+            cult_gt = (cm["cultivarGt"] if cm else "")
+            if row[3] == 0:
+                imp = (cm["impact"] if cm else None) or (vm["impact"] if vm else None)
+                if imp:
+                    row[3] = _imp_to_code(imp)
+                    has_impact = True
+            if ref_a or alt_a or effect or gene or hgvs_c or hgvs_p or cult_gt:
+                row.append([ref_a, alt_a, effect, gene, hgvs_c, hgvs_p, cult_gt])
 
-    final_chroms = sorted(seen_chroms, key=_natural_chrom_key)
     resolved_lengths = {}
     for c in final_chroms:
         length = None
@@ -675,12 +750,8 @@ def build_offline_html(
     other_chroms = [c for c in final_chroms if c not in primary_set]
 
     win_kb, step_kb = _infer_window_params(win_path, max_pos_global, summary)
-    if detected_tool == "qtlseq":
-        depths = [d for v in variants for d in (v["bulk1Depth"], v["bulk2Depth"])]
-    else:
-        depths = [v["depth"] for v in variants]
-    dp_lo = min(depths) if depths else 4
-    dp_hi = max(depths) if depths else 250
+    dp_lo = dp_min_obs if dp_min_obs is not None else 4
+    dp_hi = dp_max_obs if dp_max_obs is not None else 250
     if dp_hi < dp_lo:
         dp_hi = 250
 
@@ -700,7 +771,7 @@ def build_offline_html(
             tool = "mutmap_plus"
         elif st in ("qtlseq", "mutmap"):
             tool = st
-    elif tool == "mutmap" and any(v["snpIndex"] < 0 for v in variants):
+    elif tool == "mutmap" and has_negative_idx:
         tool = "mutmap_plus"
 
     resolved_gff = _resolve_gff_candidate(out_dir, gff_path, summary)
@@ -728,7 +799,7 @@ def build_offline_html(
             "name": run_name,
             "summary": embedded_summary,
             "qc": embedded_qc,
-            "variants": variants,
+            "variantsCompact": variants_compact,
             "chroms": final_chroms,
             "primaryChroms": primary_chroms,
             "otherChroms": other_chroms,
@@ -757,6 +828,11 @@ def build_offline_html(
     }
 
     raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if max_json_bytes and len(raw_json) > int(max_json_bytes):
+        raise ValueError(
+            f"Embedded report JSON size ({len(raw_json) / (1024 * 1024):.1f} MiB) exceeds "
+            f"safety limit ({int(max_json_bytes) / (1024 * 1024):.1f} MiB) for {len(variants_compact)} variants."
+        )
     b64_payload = base64.b64encode(gzip.compress(raw_json, compresslevel=6)).decode("ascii")
 
     with open(os.path.join(resolved_static, "index.html"), "r", encoding="utf-8") as fh:

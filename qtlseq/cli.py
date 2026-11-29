@@ -141,6 +141,8 @@ def validate_common_args(args, is_plot=False):
         _check_file(args.gff, 'GFF/GTF annotation')
 
     if not is_plot:
+        if args.indel and args.skip_indels:
+            _fail('Cannot combine "--indel" and "--skip-indels" (INDEL calling is disabled).')
         if args.min_MQ < 0 or args.min_BQ < 0 or args.adjust_MQ < 0:
             _fail('"--min-MQ", "--min-BQ", and "--adjust-MQ" must be >= 0.')
         mem_val = args.mem.strip()

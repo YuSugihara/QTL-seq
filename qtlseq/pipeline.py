@@ -22,7 +22,7 @@ from qtlseq.autoparams import (
     scan_vcf_depth_stats,
 )
 from qtlseq.calling import call_variants
-from qtlseq.exec import check_tools, timestamp
+from qtlseq.exec import check_tools, collect_tool_versions, timestamp
 from qtlseq.index import compute_snp_index
 from qtlseq.plotting import read_contig_lengths, render_plots
 from qtlseq.preprocess import index_reference, trim_fastqs
@@ -268,65 +268,81 @@ def _invalidate_vcf_artifacts(out_dir, prefix):
 def _check_and_save_resume_state(out_dir, state, has_fastqs, resume):
     state_path = os.path.join(out_dir, 'logs', '.cache', 'pipeline_state.json')
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    any_bam = any(
+        os.path.isfile(os.path.join(out_dir, 'bam', '{}.bam'.format(lbl)))
+        for lbl in ('parent', 'parent2', 'bulk1', 'bulk2')
+    )
+    has_vcf = _vcf_ready(out_dir, 'qtlseq')
     prev = {}
-    if resume and os.path.isfile(state_path):
-        try:
-            with open(state_path, 'r') as fh:
-                prev = json.load(fh)
-        except Exception:
-            prev = {}
-        if prev:
-            if prev.get('mode') != state['mode']:
+    if resume:
+        if not os.path.isfile(state_path):
+            if any_bam or has_vcf:
                 sys.stderr.write(
-                    '{} Error: Cannot --resume with different sample layout ("{}" -> "{}"). '
-                    'Use a new output directory.\n\n'.format(timestamp(), prev.get('mode'), state['mode'])
+                    '{} Error: Cannot --resume existing BAM/VCF outputs without "{}" (state file missing or corrupted). '
+                    'Remove stale BAM/VCF files or use a new output directory.\n\n'.format(timestamp(), state_path)
                 )
                 sys.exit(1)
-            if 'ref' in prev and prev.get('ref') != state.get('ref'):
-                sys.stderr.write(
-                    '{} Error: Cannot --resume with different reference FASTA. '
-                    'Use a new output directory.\n\n'.format(timestamp())
-                )
-                sys.exit(1)
-            any_bam = any(
-                os.path.isfile(os.path.join(out_dir, 'bam', '{}.bam'.format(lbl)))
-                for lbl in ('parent', 'parent2', 'bulk1', 'bulk2')
-            )
-            if any_bam:
-                if 'inputs' in prev and prev.get('inputs') != state.get('inputs'):
+        else:
+            try:
+                with open(state_path, 'r') as fh:
+                    prev = json.load(fh)
+            except Exception:
+                prev = {}
+            if not isinstance(prev, dict) or not prev:
+                if any_bam or has_vcf:
                     sys.stderr.write(
-                        '{} Error: Cannot --resume existing BAMs with modified or different input FASTQ/BAM files. '
-                        'Remove stale BAMs or use a new output directory.\n\n'.format(timestamp())
+                        '{} Error: Cannot --resume existing BAM/VCF outputs with unreadable "{}". '
+                        'Remove stale BAM/VCF files or use a new output directory.\n\n'.format(timestamp(), state_path)
                     )
                     sys.exit(1)
-                for trim_key in ('trim', 'trim_params', 'adapter', 'no_auto_params'):
-                    if trim_key in prev and prev.get(trim_key) != state.get(trim_key):
-                        sys.stderr.write(
-                            '{} Error: Cannot --resume existing BAMs with changed "{}" ({} -> {}). '
-                            'Remove stale BAMs or use a new output directory.\n\n'.format(
-                                timestamp(), trim_key, prev.get(trim_key), state.get(trim_key)
-                            )
-                        )
-                        sys.exit(1)
-            if has_fastqs and any_bam and prev.get('aligner') != state['aligner']:
-                sys.stderr.write(
-                    '{} Error: Cannot --resume existing BAMs with different --aligner ("{}" -> "{}").\n\n'.format(
-                        timestamp(), prev.get('aligner'), state['aligner']
+            else:
+                if prev.get('mode') != state['mode']:
+                    sys.stderr.write(
+                        '{} Error: Cannot --resume with different sample layout ("{}" -> "{}"). '
+                        'Use a new output directory.\n\n'.format(timestamp(), prev.get('mode'), state['mode'])
                     )
-                )
-                sys.exit(1)
-            if _vcf_ready(out_dir, 'qtlseq'):
-                for key in ('min_mq', 'min_bq', 'adjust_mq', 'skip_indels', 'max_depth'):
-                    if prev.get(key) != state.get(key):
+                    sys.exit(1)
+                if 'ref' in prev and prev.get('ref') != state.get('ref'):
+                    sys.stderr.write(
+                        '{} Error: Cannot --resume with different reference FASTA. '
+                        'Use a new output directory.\n\n'.format(timestamp())
+                    )
+                    sys.exit(1)
+                if any_bam:
+                    if 'inputs' in prev and prev.get('inputs') != state.get('inputs'):
                         sys.stderr.write(
-                            '{} Error: Cannot --resume existing VCF with changed "{}" ({} -> {}). '
-                            'Remove "vcf/qtlseq.vcf.gz*" or choose a new output directory.\n\n'.format(
-                                timestamp(), key, prev.get(key), state.get(key)
-                            )
+                            '{} Error: Cannot --resume existing BAMs with modified or different input FASTQ/BAM files. '
+                            'Remove stale BAMs or use a new output directory.\n\n'.format(timestamp())
                         )
                         sys.exit(1)
-            if 'resolved_trim_by_sample' in prev and 'resolved_trim_by_sample' not in state:
-                state['resolved_trim_by_sample'] = prev['resolved_trim_by_sample']
+                    for trim_key in ('trim', 'trim_params', 'adapter', 'no_auto_params'):
+                        if trim_key in prev and prev.get(trim_key) != state.get(trim_key):
+                            sys.stderr.write(
+                                '{} Error: Cannot --resume existing BAMs with changed "{}" ({} -> {}). '
+                                'Remove stale BAMs or use a new output directory.\n\n'.format(
+                                    timestamp(), trim_key, prev.get(trim_key), state.get(trim_key)
+                                )
+                            )
+                            sys.exit(1)
+                if has_fastqs and any_bam and prev.get('aligner') != state['aligner']:
+                    sys.stderr.write(
+                        '{} Error: Cannot --resume existing BAMs with different --aligner ("{}" -> "{}").\n\n'.format(
+                            timestamp(), prev.get('aligner'), state['aligner']
+                        )
+                    )
+                    sys.exit(1)
+                if has_vcf:
+                    for key in ('min_mq', 'min_bq', 'adjust_mq', 'skip_indels', 'max_depth'):
+                        if prev.get(key) != state.get(key):
+                            sys.stderr.write(
+                                '{} Error: Cannot --resume existing VCF with changed "{}" ({} -> {}). '
+                                'Remove "vcf/qtlseq.vcf.gz*" or choose a new output directory.\n\n'.format(
+                                    timestamp(), key, prev.get(key), state.get(key)
+                                )
+                            )
+                            sys.exit(1)
+                if 'resolved_trim_by_sample' in prev and 'resolved_trim_by_sample' not in state:
+                    state['resolved_trim_by_sample'] = prev['resolved_trim_by_sample']
 
     with open(state_path, 'w') as fh:
         json.dump(state, fh, indent=2)
@@ -373,9 +389,10 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
 
     active_vcf = cfg.vcf
     has_annotation = False
+    ann_stats = {}
     if cfg.gff is not None:
         os.makedirs(vcf_dir, exist_ok=True)
-        active_vcf = run_gff_annotation(cfg.vcf, cfg.ref, cfg.gff, vcf_dir, 'qtlseq')
+        active_vcf = run_gff_annotation(cfg.vcf, cfg.ref, cfg.gff, vcf_dir, 'qtlseq', stats_out=ann_stats)
         has_annotation = True
     elif cfg.snpEff is not None:
         os.makedirs(vcf_dir, exist_ok=True)
@@ -543,6 +560,7 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
     summary = {
         'tool': 'qtlseq',
         'version': qtlseq.__version__,
+        'command': list(sys.argv),
         'parameters': asdict(resolved_cfg),
         'parameters_requested': requested_params,
         'parameters_resolved': resolved_params,
@@ -555,6 +573,12 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         'top_candidates': [],
         'qc': {},
     }
+    if (upstream_qc or {}).get('tool_versions'):
+        summary['tool_versions'] = upstream_qc['tool_versions']
+    if (upstream_qc or {}).get('upstream_parameters'):
+        summary['upstream_parameters'] = upstream_qc['upstream_parameters']
+    if ann_stats:
+        summary['annotation_stats'] = ann_stats
 
     if not (has_result and has_windows):
         print(timestamp(), 'No variants passed filtering; skipping plot generation.', flush=True)
@@ -897,5 +921,13 @@ def run_full_pipeline(cfg: PipelineConfig):
         'bam': bam_qc_dict,
         'auto_trim': last_trim_info,
         'trim_params_by_sample': trim_info_by_sample,
+        'tool_versions': collect_tool_versions(required),
+        'upstream_parameters': {
+            'aligner': cfg.aligner,
+            'min_mq': cfg.min_mq,
+            'min_bq': cfg.min_bq,
+            'adjust_mq': cfg.adjust_mq,
+            'skip_indels': cfg.skip_indels,
+        },
     }
     return run_plot_pipeline(plot_cfg, upstream_qc=upstream_qc)

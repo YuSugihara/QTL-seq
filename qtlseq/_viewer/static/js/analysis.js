@@ -187,8 +187,8 @@
         const metric = twoSided ? Math.abs(w.meanIdx) : w.meanIdx;
         const th95 = twoSided ? Math.abs(w.meanP95) : w.meanP95;
         const th99 = twoSided ? Math.abs(w.meanP99) : w.meanP99;
-        const isP95 = metric + 1e-12 >= th95;
-        const isP99 = metric + 1e-12 >= th99;
+        const isP95 = metric > th95 + 1e-12;
+        const isP99 = metric > th99 + 1e-12;
         const wEnd = chrLimit >= w.start ? Math.min(w.end, chrLimit) : w.end;
 
         if (isP95) {
@@ -236,8 +236,8 @@
           const val = twoSided ? Math.abs(rawVal) : rawVal;
           const c99 = twoSided ? Math.abs(v.p99) : v.p99;
           const c95 = twoSided ? Math.abs(v.p95) : v.p95;
-          if (val >= c99) p99Snps++;
-          if (val >= c95) p95Snps++;
+          if (val > c99 + 1e-12) p99Snps++;
+          if (val > c95 + 1e-12) p95Snps++;
           if (v.impact === "HIGH" || v.impact === "MODERATE") highMod++;
         }
         iv.p99Snps = p99Snps;

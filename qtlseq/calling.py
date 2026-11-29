@@ -62,7 +62,7 @@ def build_chunks(contigs, out_dir, prefix, threads):
     for idx, (group_contigs, group_bp) in enumerate(groups):
         chunk_vcf = os.path.join(out_dir, 'vcf', '{}.{:05d}.vcf.gz'.format(prefix, idx))
         chunk_log = os.path.join(chunk_log_dir, 'bcftools.{:05d}.log'.format(idx))
-        if len(group_contigs) == 1:
+        if len(group_contigs) == 1 and ':' not in str(group_contigs[0][0]):
             region_flag = '-r'
             region_val = group_contigs[0][0]
             bed_path = None

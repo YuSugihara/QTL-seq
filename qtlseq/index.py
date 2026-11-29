@@ -327,18 +327,25 @@ def _weighted_quantile(values, probs, quantiles=(0.99, 0.95)):
 
 def exact_fn_pair(depth1, depth2, n_bulk1, n_bulk2, filial, min_snpindex, pop='Fn'):
     """Exact analytical QTL-seq Fn or BC null threshold (p99, p95) for |s2 - s1|."""
-    q1 = _exact_bulk_pmf(depth1, n_bulk1, filial=filial, pop=pop)
-    q2 = _exact_bulk_pmf(depth2, n_bulk2, filial=filial, pop=pop)
-    s1 = np.arange(int(depth1) + 1, dtype=np.float64) / float(depth1)
-    s2 = np.arange(int(depth2) + 1, dtype=np.float64) / float(depth2)
+    d1, d2 = int(depth1), int(depth2)
+    q1 = _exact_bulk_pmf(d1, n_bulk1, filial=filial, pop=pop)
+    q2 = _exact_bulk_pmf(d2, n_bulk2, filial=filial, pop=pop)
+    x1 = np.arange(d1 + 1, dtype=np.int64)[:, None]
+    x2 = np.arange(d2 + 1, dtype=np.int64)[None, :]
+    s1 = x1.astype(np.float64) / float(d1)
+    s2 = x2.astype(np.float64) / float(d2)
     joint = np.outer(q1, q2)
-    mask = (s1[:, None] >= min_snpindex) | (s2[None, :] >= min_snpindex)
+    mask = (
+        ((s1 >= min_snpindex) | (s2 >= min_snpindex))
+        & ~((x1 == 0) & (x2 == 0))
+        & ~((x1 == d1) & (x2 == d2))
+    )
     if not np.any(mask) or float(joint[mask].sum()) <= 0.0:
         raise ValueError(
             'Exact null distribution has zero probability mass for depth=({}, {}) '
             'with --min-SNPindex {}. Please lower --min-SNPindex.'.format(depth1, depth2, min_snpindex)
         )
-    diffs = np.abs(s2[None, :] - s1[:, None])[mask]
+    diffs = np.abs(s2 - s1)[mask]
     return _weighted_quantile(diffs, joint[mask], (0.99, 0.95))
 
 
@@ -402,9 +409,15 @@ def simulate_fn_pair(rng, depth1, depth2, n_bulk1, n_bulk2, filial, n_rep, min_s
             f1 = (g1[:, 1] + 2 * g1[:, 2]) / denom1
             f2 = (g2[:, 1] + 2 * g2[:, 2]) / denom2
 
-        s1 = rng.binomial(depth1, f1) / float(depth1)
-        s2 = rng.binomial(depth2, f2) / float(depth2)
-        mask = (s1 >= min_snpindex) | (s2 >= min_snpindex)
+        x1 = rng.binomial(depth1, f1)
+        x2 = rng.binomial(depth2, f2)
+        s1 = x1 / float(depth1)
+        s2 = x2 / float(depth2)
+        mask = (
+            ((s1 >= min_snpindex) | (s2 >= min_snpindex))
+            & ~((x1 == 0) & (x2 == 0))
+            & ~((x1 == depth1) & (x2 == depth2))
+        )
         diffs = np.abs(s2[mask] - s1[mask])
         if diffs.size > 0:
             chunks.append(diffs)
@@ -797,7 +810,7 @@ def compute_snp_index(
                 sorted(unique_pairs), n_bulk1, n_bulk2, filial, n_rep, min_snpindex,
                 threads, pop=pop, seed=seed,
             )
-    except ValueError as exc:
+    except (ValueError, MemoryError) as exc:
         sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
         sys.exit(1)
 

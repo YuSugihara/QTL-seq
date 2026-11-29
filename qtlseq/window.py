@@ -160,9 +160,9 @@ def detect_candidate_regions(
             else:
                 n_in_win = 0
             abs_val = abs(val)
-            passes_sig = (n_in_win >= eff_min_vars) and (abs_val >= abs(p95))
+            passes_sig = (n_in_win >= eff_min_vars) and (abs_val > abs(p95) + 1e-12)
             if passes_sig:
-                is_p99 = abs_val >= abs(p99)
+                is_p99 = abs_val > abs(p99) + 1e-12
                 if cur is None and regions and regions[-1]['CHROM'] == chr_name and w_start <= regions[-1]['END']:
                     cur = regions.pop()
                 if cur is None or w_start > cur['END']:
@@ -202,8 +202,8 @@ def detect_candidate_regions(
             if chr_snps is not None and not chr_snps.empty:
                 sub = chr_snps[(chr_snps['POSI'] >= reg['START']) & (chr_snps['POSI'] <= reg['END'])]
                 abs_d = sub['delta_SNPindex'].abs()
-                reg['N_P95_SNPS'] = int((abs_d >= sub['p95'].abs()).sum())
-                reg['N_P99_SNPS'] = int((abs_d >= sub['p99'].abs()).sum())
+                reg['N_P95_SNPS'] = int((abs_d > sub['p95'].abs() + 1e-12).sum())
+                reg['N_P99_SNPS'] = int((abs_d > sub['p99'].abs() + 1e-12).sum())
                 if 'impact' in sub.columns:
                     reg['N_HIGH_MOD'] = int(sub['impact'].isin(['HIGH', 'MODERATE']).sum())
                 else:
@@ -229,7 +229,7 @@ def detect_candidate_regions(
 
 
 def _extract_vcf_annotations(vcf_path, target_keys):
-    """Read REF, ALT, GENE, EFFECT, IMPACT, HGVS_C, HGVS_P from VCF for target (chrom, pos, variant)."""
+    """Read REF, ALT, PARENT_GT, GENE, EFFECT, IMPACT, HGVS_C, HGVS_P from VCF for target (chrom, pos, variant)."""
     if not vcf_path or not os.path.isfile(vcf_path) or not target_keys:
         return {}
     opener = gzip.open if (vcf_path.endswith('.gz') or vcf_path.endswith('.bgz')) else open
@@ -248,6 +248,14 @@ def _extract_vcf_annotations(vcf_path, target_keys):
             key = (cols[0], int(cols[1]), var_type)
             if key not in remaining:
                 continue
+            parent_gt = ''
+            if len(cols) >= 10:
+                fmt_parts = cols[8].split(':')
+                if 'GT' in fmt_parts:
+                    gt_idx = fmt_parts.index('GT')
+                    s1_parts = cols[9].split(':')
+                    if len(s1_parts) > gt_idx:
+                        parent_gt = s1_parts[gt_idx].replace('|', '/')
             gene = ''
             effect = ''
             impact = ''
@@ -267,7 +275,7 @@ def _extract_vcf_annotations(vcf_path, target_keys):
                         gene = (parts[3] if len(parts) > 3 and parts[3] else (parts[4] if len(parts) > 4 else ''))
                         hgvs_c = parts[9] if len(parts) > 9 else ''
                         hgvs_p = parts[10] if len(parts) > 10 else ''
-            meta[key] = (ref, alt, gene, effect, impact, hgvs_c, hgvs_p)
+            meta[key] = (ref, alt, parent_gt, gene, effect, impact, hgvs_c, hgvs_p)
             remaining.discard(key)
             if not remaining:
                 break
@@ -276,9 +284,9 @@ def _extract_vcf_annotations(vcf_path, target_keys):
 
 def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False):
     """Write prioritized p95-exceeding candidate variants enriched with alleles & annotations."""
-    sig_df = snp_df[snp_df['p95'].abs() <= snp_df['delta_SNPindex'].abs()].copy()
+    sig_df = snp_df[snp_df['delta_SNPindex'].abs() > (snp_df['p95'].abs() + 1e-12)].copy()
     cols = [
-        'CHROM', 'POSI', 'REF', 'ALT', 'VARIANT', 'IMPACT', 'EFFECT', 'GENE',
+        'CHROM', 'POSI', 'REF', 'ALT', 'PARENT_GT', 'VARIANT', 'IMPACT', 'EFFECT', 'GENE',
         'HGVS_C', 'HGVS_P', 'BULK1_DEPTH', 'BULK2_DEPTH',
         'BULK1_SNPINDEX', 'BULK2_SNPINDEX', 'DELTA_SNPINDEX', 'P95', 'P99', 'SIGNIFICANCE',
     ]
@@ -295,19 +303,20 @@ def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False):
         chrom = str(row['CHROM'])
         pos = int(row['POSI'])
         vtype = str(row['variant'])
-        ref, alt, gene, effect, vcf_imp, hgvs_c, hgvs_p = vcf_meta.get(
-            (chrom, pos, vtype), ('', '', '', '', '', '', '')
+        ref, alt, parent_gt, gene, effect, vcf_imp, hgvs_c, hgvs_p = vcf_meta.get(
+            (chrom, pos, vtype), ('', '', '', '', '', '', '', '')
         )
         imp = str(row['impact']) if ('impact' in sig_df.columns and pd.notna(row['impact'])) else (vcf_imp or '')
         delta = float(row['delta_SNPindex'])
         p95 = float(row['p95'])
         p99 = float(row['p99'])
-        sig = 'p99' if abs(delta) >= abs(p99) else 'p95'
+        sig = 'p99' if abs(delta) > (abs(p99) + 1e-12) else 'p95'
         rows.append({
             'CHROM': chrom,
             'POSI': pos,
             'REF': ref,
             'ALT': alt,
+            'PARENT_GT': parent_gt,
             'VARIANT': str(row['variant']),
             'IMPACT': imp,
             'EFFECT': effect,

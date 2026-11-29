@@ -218,11 +218,18 @@ def collect_bam_metrics(
     cache_path=None,
 ):
     """Collect BAM alignment, coverage, and duplicate QC metrics using samtools stats & coverage."""
+    cache_key = {
+        'min_mq': int(min_mq),
+        'min_depth': int(min_depth),
+        'max_depth': int(max_depth),
+    }
     if cache_path and os.path.isfile(cache_path) and os.path.isfile(bam_path):
         try:
             if os.path.getmtime(cache_path) >= os.path.getmtime(bam_path):
                 with open(cache_path, 'r') as fh:
-                    return json.load(fh)
+                    cached = json.load(fh)
+                if cached.get('_cache_key') == cache_key:
+                    return cached
         except Exception:
             pass
 
@@ -359,6 +366,7 @@ def collect_bam_metrics(
         'min_mq_threshold': int(min_mq),
     }
     metrics.update(cov_q)
+    metrics['_cache_key'] = cache_key
     dup_info = parse_markdup_stats(markdup_stats_path)
     if dup_info:
         metrics.update(dup_info)
@@ -817,6 +825,20 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
             })
 
     n_contigs = qc_metrics.get('n_contigs') or max((int(bm.get('n_contigs', 0) or 0) for bm in bam_dict.values()), default=0)
+    assembly_level = auto_recs.get('assembly_level')
+    if assembly_level == 'scaffold-level' or (not assembly_level and n_contigs >= 100):
+        warnings_out.append({
+            'severity': 'warning',
+            'stage': 'window',
+            'sample': tool,
+            'parameter': '--window',
+            'message': (
+                'Fragmented scaffold-level assembly ({} contigs): multiple testing across short scaffolds '
+                'can produce false-positive candidate intervals in the absence of linkage; '
+                'inspect N_P99_SNPS and N_HIGH_MOD closely.'.format(n_contigs)
+            ),
+            'suggested_value': None,
+        })
     rec_mcl = auto_recs.get('rec_min_contig_len')
     mcl_val = params.get('min_contig_len')
     if mcl_val == 0 and rec_mcl and int(rec_mcl) > 0 and n_contigs > 20:

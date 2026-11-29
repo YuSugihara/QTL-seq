@@ -1005,8 +1005,8 @@ class TestQTLseqV3(unittest.TestCase):
         # Large N_bulk binary exponentiation convolution & extreme BC filial underflow safety
         ex_large = exact_fn_pair(30, 30, 200, 200, 6, 0.3, pop='Fn')
         self.assertGreaterEqual(ex_large[0], ex_large[1])
-        ex_bc_extreme = exact_fn_pair(20, 20, 20, 20, 2000, 0.0, pop='BC')
-        self.assertEqual(ex_bc_extreme, (0.0, 0.0))
+        with self.assertRaises(ValueError):
+            exact_fn_pair(20, 20, 20, 20, 2000, 0.0, pop='BC')
 
         # Deterministic & zero-mass check
         self.assertEqual(exact_fn_pair(25, 25, 20, 20, 2, 0.3), exact_fn_pair(25, 25, 20, 20, 2, 0.3))
@@ -1056,6 +1056,108 @@ class TestQTLseqV3(unittest.TestCase):
             self.assertEqual(summary_sim['parameters']['null_method'], 'sim')
             self.assertEqual(summary_sim['parameters_resolved']['null_method'], 'sim')
             self.assertIn('--null-method sim -N 200 --seed 99', summary_sim['reproducible_command'])
+
+    def test_claude_audit_regressions_h1_bc_null_m1_parent_gt_low_fixes(self):
+        # H-1: BC null calibration with exact AND sim after monomorphic filtering
+        rng = np.random.default_rng(777)
+        for filial, depth in ((2, 10), (3, 10), (4, 10), (4, 30), (6, 10), (6, 30)):
+            k_bc = filial - 1
+            p_het = 0.5 ** k_bc
+            ex99, ex95 = exact_fn_pair(depth, depth, 20, 20, filial, 0.0, pop='BC')
+            s99, s95 = simulate_fn_pair(np.random.default_rng(100 + filial + depth), depth, depth, 20, 20, filial, 10000, 0.0, pop='BC')
+            self.assertAlmostEqual(ex99, s99, delta=0.05)
+            self.assertAlmostEqual(ex95, s95, delta=0.05)
+
+            f1 = rng.binomial(20, p_het, size=40000) / 40.0
+            f2 = rng.binomial(20, p_het, size=40000) / 40.0
+            x1 = rng.binomial(depth, f1)
+            x2 = rng.binomial(depth, f2)
+            poly = ~((x1 == 0) & (x2 == 0)) & ~((x1 == depth) & (x2 == depth))
+            deltas = np.abs(x2[poly] / float(depth) - x1[poly] / float(depth))
+            self.assertLessEqual(float(np.mean(deltas > ex95 + 1e-12)), 0.05 + 0.005)
+            self.assertLessEqual(float(np.mean(deltas > ex99 + 1e-12)), 0.01 + 0.003)
+
+        # M-1: strict > keeps F2 (8, 8) null Type-I error <= 0.05
+        ex99_f2, ex95_f2 = exact_fn_pair(8, 8, 20, 20, 2, 0.3, pop='Fn')
+        f1 = rng.binomial(40, 0.5, size=40000) / 40.0
+        f2 = rng.binomial(40, 0.5, size=40000) / 40.0
+        x1 = rng.binomial(8, f1)
+        x2 = rng.binomial(8, f2)
+        s1 = x1 / 8.0
+        s2 = x2 / 8.0
+        kept = ((s1 >= 0.3) | (s2 >= 0.3)) & ~((x1 == 0) & (x2 == 0)) & ~((x1 == 8) & (x2 == 8))
+        d_f2 = np.abs(s2[kept] - s1[kept])
+        self.assertLessEqual(float(np.mean(d_f2 > ex95_f2 + 1e-12)), 0.05 + 0.005)
+        self.assertLessEqual(float(np.mean(d_f2 > ex99_f2 + 1e-12)), 0.01 + 0.003)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # L-1: --resume fails when BAM/VCF exists without pipeline_state.json
+            bad_res_dir = os.path.join(tmpdir, 'no_state')
+            os.makedirs(os.path.join(bad_res_dir, 'bam'))
+            open(os.path.join(bad_res_dir, 'bam', 'parent.bam'), 'w').close()
+            with self.assertRaises(SystemExit):
+                _check_and_save_resume_state(bad_res_dir, {'mode': '1-parent', 'aligner': 'minibwa'}, True, True)
+
+            # L-2: BAM QC cache invalidates on parameter changes
+            fake_bam = os.path.join(tmpdir, 'fake.bam')
+            open(fake_bam, 'w').close()
+            cache_file = os.path.join(tmpdir, 'bam_qc.json')
+            with open(cache_file, 'w') as fh:
+                json.dump({'label': 'bulk1', 'mean_depth': 88.0, '_cache_key': {'min_mq': 40, 'min_depth': 8, 'max_depth': 250}}, fh)
+            hit = collect_bam_metrics(fake_bam, 'bulk1', min_mq=40, min_depth=8, max_depth=250, cache_path=cache_file)
+            self.assertEqual(hit['mean_depth'], 88.0)
+            with mock.patch('qtlseq.qc.sbp.run') as mock_run:
+                mock_run.return_value = mock.Mock(returncode=1, stdout='')
+                miss = collect_bam_metrics(fake_bam, 'bulk1', min_mq=20, min_depth=8, max_depth=250, cache_path=cache_file)
+            self.assertFalse(miss['stats_ok'])
+
+            # L-5: phase != 0 does not emit start_lost; symbolic ALT '*' safe; ref_mismatches tracked
+            ref_fa = os.path.join(tmpdir, 'ann_ref.fa')
+            gff_file = os.path.join(tmpdir, 'ann.gff3')
+            ann_vcf = os.path.join(tmpdir, 'ann.vcf')
+            out_ann_vcf = os.path.join(tmpdir, 'ann.out.vcf')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\nNNNNN' + 'GCTATGGGTAAATGA' + 'NNNNN\n')
+            with open(gff_file, 'w') as fh:
+                fh.write('##gff-version 3\n')
+                fh.write('chr1\tsim\tgene\t6\t20\t.\t+\t.\tID=G_inc\n')
+                fh.write('chr1\tsim\tmRNA\t6\t20\t.\t+\t.\tID=T_inc;Parent=G_inc\n')
+                fh.write('chr1\tsim\tCDS\t6\t20\t.\t+\t1\tParent=T_inc\n')
+            with open(ann_vcf, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n')
+                fh.write('chr1\t7\t.\tC\tA\t50\t.\t.\n')
+                fh.write('chr1\t10\t.\tG\tT\t50\t.\t.\n')
+            ann = VariantAnnotator(ref_fa, gff_file)
+            self.assertNotIn('start_lost', ann.annotate_variant('chr1', 7, 'C', 'A'))
+            self.assertIn('sequence_variant|MODIFIER', ann.annotate_variant('chr1', 10, 'G', '*'))
+            st = {}
+            ann.annotate_vcf(ann_vcf, out_ann_vcf, stats_out=st)
+            self.assertGreater(st['ref_mismatches'], 0)
+
+            # L-7 & L-9
+            os.makedirs(os.path.join(tmpdir, 'vcf'), exist_ok=True)
+            chunks = build_chunks([('HLA-A*01:01', 1000)], tmpdir, 'qtlseq', 1)
+            self.assertEqual(chunks[0]['region_flag'], '-R')
+            args_bad = build_qtlseq_parser().parse_args([
+                '-r', ref_fa, '-p', ann_vcf, '-b1', ann_vcf, '-b2', ann_vcf,
+                '-n1', '20', '-n2', '20', '-o', os.path.join(tmpdir, 'bad_combo'),
+                '--indel', '--skip-indels',
+            ])
+            with mock.patch('qtlseq.cli.validate_inputs', return_value=([], 0)):
+                with self.assertRaises(SystemExit):
+                    validate_qtlseq_args(args_bad)
+
+            # Parity: candidate_variants.tsv includes PARENT_GT
+            v_par = os.path.join(tmpdir, 'par.vcf')
+            with open(v_par, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1200>\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tp\tb1\tb2\n')
+                fh.write('chr1\t100\t.\tA\tG\t50\t.\tMQ=60\tGT:AD\t1/1:0,25\t0/0:25,0\t1/1:0,25\n')
+            out_par = os.path.join(tmpdir, 'out_par')
+            s_par = run_plot_pipeline(PlotConfig(vcf=v_par, out=out_par, min_depth=4, window=50, step=10))
+            cv_df = pd.read_csv(os.path.join(out_par, 'candidates', 'candidate_variants.tsv'), sep='\t')
+            self.assertIn('PARENT_GT', cv_df.columns)
+            self.assertEqual(cv_df.iloc[0]['PARENT_GT'], '1/1')
 
 
 if __name__ == '__main__':
