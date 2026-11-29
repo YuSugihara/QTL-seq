@@ -30,7 +30,11 @@ qc_dir = os.path.join(out_dir, 'qc')
 
 assert os.path.isfile(os.path.join(vcf_dir, 'qtlseq.vcf.gz'))
 assert os.path.isfile(os.path.join(vcf_dir, 'qtlseq.vcf.gz.tbi'))
-leftover = [f for f in os.listdir(vcf_dir) if f not in ('qtlseq.vcf.gz', 'qtlseq.vcf.gz.tbi')]
+allowed = {
+    'qtlseq.vcf.gz', 'qtlseq.vcf.gz.tbi', 'qtlseq.vcf.gz.csi',
+    'qtlseq.annotated.vcf.gz', 'qtlseq.annotated.vcf.gz.tbi', 'qtlseq.annotated.vcf.gz.csi',
+}
+leftover = [f for f in os.listdir(vcf_dir) if f not in allowed]
 assert leftover == [], f'Unexpected leftover files in vcf/: {leftover}'
 
 for img in ('bulk1_snp_index.png', 'bulk2_snp_index.png', 'delta_snp_index.png', 'delta_snp_index_manhattan.png'):

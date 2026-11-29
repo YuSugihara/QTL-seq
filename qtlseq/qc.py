@@ -6,6 +6,7 @@ import math
 import os
 import shlex
 import subprocess as sbp
+import sys
 
 import numpy as np
 
@@ -73,6 +74,7 @@ def collect_fastq_metrics(r1, r2, sample_id, label, fastp_json=None, ref_len_bp=
             a_bases = int(after.get('total_bases', 0) or 0)
             adapter_reads = int((data.get('adapter_cutting') or {}).get('adapter_trimmed_reads', 0) or 0)
             dup_rate = float((data.get('duplication') or {}).get('rate', 0.0) or 0.0)
+            too_short = int((data.get('filtering_result') or {}).get('too_short_reads', 0) or 0)
             return {
                 'mode': 'fastp',
                 'sample_id': sample_id,
@@ -92,6 +94,7 @@ def collect_fastq_metrics(r1, r2, sample_id, label, fastp_json=None, ref_len_bp=
                 'after_q30_rate': round(float(after.get('q30_rate', 0.0) or 0.0), 4),
                 'after_gc': round(float(after.get('gc_content', 0.0) or 0.0), 4),
                 'retention_rate': round(a_reads / float(b_reads), 4) if b_reads > 0 else 0.0,
+                'too_short_rate': round(too_short / float(b_reads), 4) if b_reads > 0 else 0.0,
                 'adapter_trimmed_reads': adapter_reads,
                 'adapter_trimmed_rate': round(adapter_reads / float(b_reads), 4) if b_reads > 0 else 0.0,
                 'fastp_dup_rate': round(dup_rate, 4),
@@ -100,6 +103,25 @@ def collect_fastq_metrics(r1, r2, sample_id, label, fastp_json=None, ref_len_bp=
             }
         except Exception:
             pass
+
+    if not (r1 and r2 and os.path.isfile(r1) and os.path.isfile(r2)):
+        return {
+            'mode': 'sampled',
+            'sample_id': sample_id,
+            'label': label,
+            'sampled_reads_per_mate': 0,
+            'r1_mean_len': 0.0,
+            'r1_min_len': 0,
+            'r1_max_len': 0,
+            'r2_mean_len': 0.0,
+            'r2_min_len': 0,
+            'r2_max_len': 0,
+            'q20_rate': 0.0,
+            'q30_rate': 0.0,
+            'gc_content': 0.0,
+            'r1_file_bytes': None,
+            'r2_file_bytes': None,
+        }
 
     s1 = _sample_single_fastq(r1, max_reads=sample_reads)
     s2 = _sample_single_fastq(r2, max_reads=sample_reads)
@@ -192,6 +214,7 @@ def collect_bam_metrics(
     min_depth=8,
     max_depth=250,
     markdup_stats_path=None,
+    prefilter_stats_path=None,
     cache_path=None,
 ):
     """Collect BAM alignment, coverage, and duplicate QC metrics using samtools stats & coverage."""
@@ -209,7 +232,8 @@ def collect_bam_metrics(
     )
     sn = {}
     cov_pairs = []
-    if stats_proc.returncode == 0:
+    stats_ok = False
+    if stats_proc.returncode == 0 and stats_proc.stdout:
         for line in stats_proc.stdout.splitlines():
             if line.startswith('SN\t'):
                 parts = line.split('\t')
@@ -226,20 +250,57 @@ def collect_bam_metrics(
                         cov_pairs.append((int(parts[2]), int(parts[3])))
                     except ValueError:
                         pass
+        stats_ok = bool(sn)
+    else:
+        sys.stderr.write(
+            '{} Warning: samtools stats failed for {} (exit {}).\n'.format(
+                timestamp(), label, stats_proc.returncode
+            )
+        )
 
-    total_reads = int(sn.get('raw total sequences', 0) or 0)
+    filtered_reads = int(sn.get('raw total sequences', 0) or 0)
     mapped_reads = int(sn.get('reads mapped', 0) or 0)
     prop_paired = int(sn.get('reads properly paired', 0) or 0)
     mq0_reads = int(sn.get('reads MQ0', 0) or 0)
 
+    prefilter = {}
+    if prefilter_stats_path and os.path.isfile(prefilter_stats_path):
+        try:
+            with open(prefilter_stats_path, 'r') as fh:
+                prefilter = json.load(fh)
+        except Exception:
+            prefilter = {}
+
+    if prefilter and int(prefilter.get('total_reads', 0) or 0) > 0:
+        total_reads = int(prefilter['total_reads'])
+        pre_mapped = int(prefilter.get('mapped_reads', 0) or 0)
+        pre_prop = int(prefilter.get('properly_paired_reads', 0) or 0)
+        mapped_rate = round(pre_mapped / float(total_reads), 4)
+        prop_rate = round(pre_prop / float(total_reads), 4)
+    elif stats_ok and filtered_reads > 0:
+        total_reads = filtered_reads
+        mapped_rate = round(mapped_reads / float(total_reads), 4)
+        prop_rate = round(prop_paired / float(total_reads), 4)
+    else:
+        total_reads = filtered_reads
+        mapped_rate = None
+        prop_rate = None
+
     cov_proc = sbp.run(['samtools', 'coverage', bam_path], capture_output=True, text=True, check=False)
+    cov_ok = cov_proc.returncode == 0
+    if not cov_ok:
+        sys.stderr.write(
+            '{} Warning: samtools coverage failed for {} (exit {}).\n'.format(
+                timestamp(), label, cov_proc.returncode
+            )
+        )
     total_ref_bp = 0
     covered_bases = 0
     n_contigs = 0
     w_depth = 0.0
     w_baseq = 0.0
     w_mapq = 0.0
-    if cov_proc.returncode == 0:
+    if cov_ok:
         for line in cov_proc.stdout.splitlines():
             if not line or line.startswith('#'):
                 continue
@@ -269,11 +330,14 @@ def collect_bam_metrics(
 
     metrics = {
         'label': label,
+        'stats_ok': stats_ok,
+        'coverage_ok': cov_ok,
         'total_reads': total_reads,
-        'mapped_reads': mapped_reads,
-        'mapped_rate': round(mapped_reads / float(total_reads), 4) if total_reads > 0 else 0.0,
-        'properly_paired_reads': prop_paired,
-        'properly_paired_rate': round(prop_paired / float(total_reads), 4) if total_reads > 0 else 0.0,
+        'filtered_reads': filtered_reads,
+        'mapped_reads': int(prefilter.get('mapped_reads', mapped_reads)) if prefilter else mapped_reads,
+        'mapped_rate': mapped_rate,
+        'properly_paired_reads': int(prefilter.get('properly_paired_reads', prop_paired)) if prefilter else prop_paired,
+        'properly_paired_rate': prop_rate,
         'mean_read_len': round(float(sn.get('average length', 0.0) or 0.0), 2),
         'insert_size_mean': round(float(sn.get('insert size average', 0.0) or 0.0), 2),
         'insert_size_sd': round(float(sn.get('insert size standard deviation', 0.0) or 0.0), 2),
@@ -299,7 +363,7 @@ def collect_bam_metrics(
     if dup_info:
         metrics.update(dup_info)
 
-    if cache_path:
+    if cache_path and stats_ok and cov_ok:
         try:
             os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
             with open(cache_path, 'w') as fh:
@@ -418,15 +482,19 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
             )
             sample_min_len = _extract_fastp_min_len(fq.get('trim_params') or params.get('trim_params'))
             if ret < 0.50:
-                if sample_min_len <= 25:
+                non_len_loss = (
+                    'non-length quality loss' in str(fq.get('trim_reason') or '')
+                    or (fq.get('too_short_rate') is not None and float(fq['too_short_rate']) < 0.30)
+                )
+                if non_len_loss or sample_min_len <= 25:
                     warnings_out.append({
                         'severity': 'warning',
                         'stage': 'fastq',
                         'sample': sid,
                         'parameter': '--trim-params',
                         'message': (
-                            'fastp kept only {:.1f}% of reads even at minimum -l {} bp '
-                            '(mean raw len {:.1f} bp); severe read-quality decay or short fragments are present.'.format(
+                            'fastp kept only {:.1f}% of reads at -l {} bp '
+                            '(mean raw len {:.1f} bp); severe read-quality decay is present.'.format(
                                 ret * 100.0, sample_min_len, mean_len
                             )
                         ),
@@ -448,7 +516,7 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                                 ret * 100.0, mean_len, sample_min_len
                             )
                         ),
-                        'suggested_value': '-q 20 -l {}'.format(sug_l),
+                        'suggested_value': '-q 20 -l {}'.format(sug_l) if sug_l != sample_min_len else None,
                     })
             elif ret < 0.65:
                 after_q30 = float(fq.get('after_q30_rate', 0.0) or 0.0) * 100.0
@@ -494,24 +562,37 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
     sample_p95s = []
     sample_p99s = []
     for label, bm in bam_dict.items():
-        mapped_rate = float(bm.get('mapped_rate', 1.0))
-        prop_rate = float(bm.get('properly_paired_rate', 1.0))
+        stats_ok = bm.get('stats_ok', True)
+        raw_mapped = bm.get('mapped_rate')
+        raw_prop = bm.get('properly_paired_rate')
         dup_rate = bm.get('duplicate_rate')
         mean_mapq = bm.get('mean_mapq')
         mq0_rate = float(bm.get('mq0_rate', 0.0))
 
-        if mapped_rate < 0.70 or prop_rate < 0.60:
+        if stats_ok is False or raw_mapped is None or raw_prop is None:
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'bam',
                 'sample': label,
-                'parameter': '-r / --ref',
-                'message': (
-                    'Low alignment quality (mapped={:.1f}%, properly_paired={:.1f}%); '
-                    'verify reference genome or read quality.'.format(mapped_rate * 100.0, prop_rate * 100.0)
-                ),
+                'parameter': 'samtools',
+                'message': 'BAM alignment stats could not be collected (samtools stats failed or returned empty output).',
                 'suggested_value': None,
             })
+        else:
+            mapped_rate = float(raw_mapped)
+            prop_rate = float(raw_prop)
+            if mapped_rate < 0.70 or prop_rate < 0.60:
+                warnings_out.append({
+                    'severity': 'warning',
+                    'stage': 'bam',
+                    'sample': label,
+                    'parameter': '-r / --ref',
+                    'message': (
+                        'Low alignment quality (mapped={:.1f}%, properly_paired={:.1f}%); '
+                        'verify reference genome or read quality.'.format(mapped_rate * 100.0, prop_rate * 100.0)
+                    ),
+                    'suggested_value': None,
+                })
         if dup_rate is not None and float(dup_rate) > 0.30:
             warnings_out.append({
                 'severity': 'warning',
@@ -573,6 +654,7 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
             rec_max = max(50, int(math.floor(max(max_med * 3.0, max_p99 * 1.5) + 0.5)))
         rec_range = [int(rec_min), int(rec_max)]
         if min_med < min_depth * 1.5 or depth_disc_frac > 0.30:
+            sug_d = str(int(rec_min)) if int(rec_min) != int(min_depth) else None
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'variant',
@@ -583,9 +665,10 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                         min_med, depth_disc_frac * 100.0, min_depth, max_depth
                     )
                 ),
-                'suggested_value': str(rec_min),
+                'suggested_value': sug_d,
             })
         elif min_med >= 8.0 and min_depth < 3:
+            sug_d = str(int(rec_min)) if int(rec_min) != int(min_depth) else None
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'variant',
@@ -595,16 +678,17 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                     'Minimum depth -d {} is very low for sample median depth {:.1f}x; '
                     'low-depth noise may inflate SNP-index variance.'.format(min_depth, min_med)
                 ),
-                'suggested_value': str(rec_min),
+                'suggested_value': sug_d,
             })
         if max_p95 > max_depth:
+            cand_max = max(max_depth, int(rec_max))
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'variant',
                 'sample': 'all',
                 'parameter': '-D / --max-depth',
                 'message': '95th-percentile sample depth ({:.1f}x) exceeds -D {}.'.format(max_p95, max_depth),
-                'suggested_value': str(max(max_depth, int(rec_max))),
+                'suggested_value': str(cand_max) if cand_max != max_depth else None,
             })
         elif max_med > 0 and max_depth > max(120, int(rec_max) * 3):
             warnings_out.append({
@@ -616,7 +700,7 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                     'Maximum depth -D {} is much higher than observed depth (max median {:.1f}x, recommended {}x) '
                     'and may retain collapsed repeat alignments.'.format(max_depth, max_med, int(rec_max))
                 ),
-                'suggested_value': str(int(rec_max)),
+                'suggested_value': str(int(rec_max)) if int(rec_max) != max_depth else None,
             })
 
     if total_rec > 0:
@@ -661,20 +745,26 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
             'suggested_value': str(max(1, win_kb // 20)),
         })
 
-    median_chr_bp = auto_recs.get('median_chr_bp') or qc_metrics.get('median_chr_bp')
-    if median_chr_bp:
-        median_chr_kb = float(median_chr_bp) / 1000.0
-        if median_chr_kb >= 20.0 and win_kb > median_chr_kb * 0.5:
+    ref_scale_bp = (
+        auto_recs.get('contig_n50_bp')
+        or qc_metrics.get('contig_n50_bp')
+        or auto_recs.get('median_chr_bp')
+        or qc_metrics.get('median_chr_bp')
+    )
+    if ref_scale_bp:
+        ref_scale_kb = float(ref_scale_bp) / 1000.0
+        if ref_scale_kb >= 20.0 and win_kb > ref_scale_kb * 0.5:
+            cand_w = auto_recs.get('rec_window_kb') or max(1, int(round(ref_scale_kb * 0.25)))
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'window',
                 'sample': tool,
                 'parameter': '-w / --window',
                 'message': (
-                    'Window size -w {} kb exceeds 50% of median chromosome length ({:.1f} kb) '
-                    'and may over-smooth peaks.'.format(win_kb, median_chr_kb)
+                    'Window size -w {} kb exceeds 50% of contig N50 ({:.1f} kb) '
+                    'and may over-smooth peaks.'.format(win_kb, ref_scale_kb)
                 ),
-                'suggested_value': str(auto_recs.get('rec_window_kb') or max(1, int(round(median_chr_kb * 0.1)))),
+                'suggested_value': str(int(cand_w)) if int(cand_w) < win_kb else None,
             })
 
     if wqc:
@@ -697,6 +787,11 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                 'suggested_value': None,
             })
         elif pct_empty > 30.0 or med_w < 3.0 or (med_w < 5.0 and (rec_win is None or win_kb < int(rec_win))):
+            cand_w = int(rec_win) if (rec_win and int(rec_win) > win_kb) else (win_kb * 2)
+            if ref_scale_bp and cand_w > int(float(ref_scale_bp) / 1000.0):
+                sug_sparse_w = None
+            else:
+                sug_sparse_w = str(cand_w) if cand_w != win_kb else None
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'window',
@@ -706,9 +801,10 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                     'Sparse sliding windows (median {:.1f} variants/window, {:.1f}% empty at -w {} kb); '
                     'consider increasing "-w".'.format(med_w, pct_empty, win_kb)
                 ),
-                'suggested_value': str(max(win_kb, int(rec_win)) if rec_win else (win_kb * 2)),
+                'suggested_value': sug_sparse_w,
             })
         elif med_w > 500.0:
+            cand_w = auto_recs.get('rec_window_kb') or max(200, win_kb // 2)
             warnings_out.append({
                 'severity': 'info',
                 'stage': 'window',
@@ -717,7 +813,7 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                 'message': 'High variant density (median {:.1f} variants/window); "-w" can be narrowed for sharper peaks.'.format(
                     med_w
                 ),
-                'suggested_value': str(auto_recs.get('rec_window_kb') or max(200, win_kb // 2)),
+                'suggested_value': str(int(cand_w)) if int(cand_w) < win_kb else None,
             })
 
     n_contigs = qc_metrics.get('n_contigs') or max((int(bm.get('n_contigs', 0) or 0) for bm in bam_dict.values()), default=0)

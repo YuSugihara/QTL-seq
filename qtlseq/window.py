@@ -107,22 +107,6 @@ def compute_sliding_windows(out_dir, window_kb=2000, step_kb=100, include_indel=
     return True
 
 
-def write_outliers(out_dir, snp_df, win_df):
-    """Write p95 and p99 outlier variant and window TSVs."""
-    snp_df[snp_df['p99'].abs() <= snp_df['delta_SNPindex'].abs()].to_csv(
-        os.path.join(out_dir, 'snp_index.p99.tsv'), sep='\t', index=False
-    )
-    snp_df[snp_df['p95'].abs() <= snp_df['delta_SNPindex'].abs()].to_csv(
-        os.path.join(out_dir, 'snp_index.p95.tsv'), sep='\t', index=False
-    )
-    win_df[win_df['mean_p99'].abs() <= win_df['mean_delta_SNPindex'].abs()].to_csv(
-        os.path.join(out_dir, 'sliding_window.p99.tsv'), sep='\t', index=False
-    )
-    win_df[win_df['mean_p95'].abs() <= win_df['mean_delta_SNPindex'].abs()].to_csv(
-        os.path.join(out_dir, 'sliding_window.p95.tsv'), sep='\t', index=False
-    )
-
-
 def detect_candidate_regions(
     out_dir, snp_df, win_df, window_kb, contig_lengths=None,
     include_indel=False, min_window_variants=None,
@@ -143,12 +127,12 @@ def detect_candidate_regions(
     else:
         eff_min_vars = 3 if (used_snp_df is not None and len(used_snp_df) >= 20) else 1
 
-    snp_by_chr = dict(tuple(snp_df.groupby('CHROM', sort=False)))
+    snp_by_chr = dict(tuple(used_snp_df.groupby('CHROM', sort=False))) if (used_snp_df is not None and not used_snp_df.empty) else {}
     pos_by_chr = (
         {str(k): np.sort(g['POSI'].to_numpy(dtype=np.int64)) for k, g in used_snp_df.groupby('CHROM', sort=False)}
         if (used_snp_df is not None and not used_snp_df.empty) else {}
     )
-    max_snp_pos = snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if not snp_df.empty else {}
+    max_snp_pos = used_snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if (used_snp_df is not None and not used_snp_df.empty) else {}
 
     for chr_name, chr_win in win_df.groupby('CHROM', sort=False):
         chr_limit = (contig_lengths or {}).get(chr_name) or max_snp_pos.get(chr_name)
@@ -159,6 +143,9 @@ def detect_candidate_regions(
             p95 = float(row['mean_p95'])
             p99 = float(row['mean_p99'])
             if not np.isfinite(val):
+                if cur is not None:
+                    regions.append(cur)
+                    cur = None
                 continue
             pos = int(row['POSI'])
             w_start = max(1, pos - half_win + 1)
@@ -176,6 +163,8 @@ def detect_candidate_regions(
             passes_sig = (n_in_win >= eff_min_vars) and (abs_val >= abs(p95))
             if passes_sig:
                 is_p99 = abs_val >= abs(p99)
+                if cur is None and regions and regions[-1]['CHROM'] == chr_name and w_start <= regions[-1]['END']:
+                    cur = regions.pop()
                 if cur is None or w_start > cur['END']:
                     if cur is not None:
                         regions.append(cur)

@@ -261,5 +261,8 @@ Inside `OUT_DIR` (identical result structure for both `qtlseq` and `qtlplot`):
 
 ## Interactive Viewer (GitHub Pages & Local CLI)
 Inspect `OUT_DIR` (or `tables/snp_index.tsv` + `tables/sliding_window.tsv` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly in your browser with zero server uploads — filter `HIGH`/`MODERATE` candidate variants, zoom into QTL intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures or a self-contained offline HTML report:
+
+[![QTL-seq interactive demo in SNPindexViewer](https://raw.githubusercontent.com/YuSugihara/SNPindexViewer/main/assets/demo_qtlseq.gif?v=52619d6)](https://yusugihara.github.io/SNPindexViewer/)
+
 - Web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
 - Source & local CLI (`snpindex-viewer OUT_DIR`): **[YuSugihara/SNPindexViewer](https://github.com/YuSugihara/SNPindexViewer)**

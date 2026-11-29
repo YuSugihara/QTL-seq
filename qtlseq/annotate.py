@@ -532,6 +532,73 @@ class VariantAnnotator:
         ref_len = len(v_ref)
         alt_len = len(v_alt)
         delta = alt_len - ref_len
+        alt_tx = v_alt if tx.strand == '+' else _revcomp(v_alt)
+        aa_total = max(1, tx.cds_len // 3) if tx.cds_len else 0
+
+        if ref_len == 0 and alt_len > 0:
+            if tx.strand == '+':
+                left_idx = tx.cds_offset_for_pos(v_pos - 1)
+                right_idx = tx.cds_offset_for_pos(v_pos)
+                ins_idx = (left_idx + 1) if left_idx is not None else right_idx
+            else:
+                five_idx = tx.cds_offset_for_pos(v_pos)
+                three_idx = tx.cds_offset_for_pos(v_pos - 1)
+                ins_idx = (five_idx + 1) if five_idx is not None else three_idx
+
+            c_pos_str = '{}/{}'.format(max(1, ins_idx), tx.cds_len) if ins_idx is not None else ''
+            aa_pos = (max(0, ins_idx - 1) // 3 + 1) if ins_idx is not None else None
+            aa_pos_str = '{}/{}'.format(aa_pos, aa_total) if aa_pos is not None else ''
+            hgvs_c = ''
+            if ins_idx is not None and tx.cds_len > 0:
+                if 0 < ins_idx < tx.cds_len:
+                    hgvs_c = 'c.{}_{}ins{}'.format(ins_idx, ins_idx + 1, alt_tx)
+                elif ins_idx == 0:
+                    hgvs_c = 'c.-1_1ins{}'.format(alt_tx)
+                else:
+                    hgvs_c = 'c.{}_*1ins{}'.format(tx.cds_len, alt_tx)
+
+            if alt_len % 3 != 0:
+                conseq, impact = 'frameshift_variant', 'HIGH'
+            elif ins_idx is not None and 0 <= ins_idx <= tx.cds_len and tx.cds_len >= 3:
+                mut_cds = tx.cds_seq[:ins_idx] + alt_tx + tx.cds_seq[ins_idx:]
+                ref_aas = _translate_seq(tx.cds_seq)
+                mut_aas = _translate_seq(mut_cds)
+                start_codon_hit = (0 < ins_idx < 3) and (not mut_aas or ref_aas[:1] != mut_aas[:1])
+                ref_has_stop = bool(ref_aas and ref_aas[-1] == '*')
+                mut_tail_stop = bool(mut_aas and mut_aas[-1] == '*')
+                stop_codon_start = ((tx.cds_len // 3) - 1) * 3
+                stop_hit = ref_has_stop and (ins_idx > stop_codon_start) and not mut_tail_stop
+                codon_s = max(0, ins_idx - 1) // 3
+                end_c = min(len(mut_aas), (ins_idx + alt_len + 2) // 3 + 1)
+                mut_last_idx = len(mut_aas) - 1
+                new_stop = any(
+                    aa == '*'
+                    for idx_c, aa in enumerate(mut_aas[codon_s:end_c], start=codon_s)
+                    if not (ref_has_stop and idx_c == mut_last_idx)
+                )
+                if start_codon_hit:
+                    conseq, impact = 'start_lost', 'HIGH'
+                elif stop_hit:
+                    conseq, impact = 'stop_lost', 'HIGH'
+                elif new_stop:
+                    conseq, impact = 'stop_gained', 'HIGH'
+                elif ins_idx % 3 != 0:
+                    conseq, impact = 'disruptive_inframe_insertion', 'MODERATE'
+                else:
+                    conseq, impact = 'inframe_insertion', 'MODERATE'
+            else:
+                disruptive = ins_idx is not None and (ins_idx % 3 != 0)
+                conseq = 'disruptive_inframe_insertion' if disruptive else 'inframe_insertion'
+                impact = 'MODERATE'
+
+            entry = (
+                '{}|{}|{}|{}|{}|transcript|{}|protein_coding||'
+                '{}||{}|{}|{}||'
+            ).format(
+                raw_alt, conseq, impact, tx.gene_name, tx.gene_id, tx.tx_id,
+                hgvs_c, '', c_pos_str, aa_pos_str
+            )
+            return entry, impact, 0, True
 
         cds_indices = []
         for p in range(v_pos, v_pos + max(1, ref_len)):
@@ -544,20 +611,16 @@ class VariantAnnotator:
 
         c_pos_str = '{}/{}'.format(first_idx + 1, tx.cds_len) if first_idx is not None else ''
         aa_pos = (first_idx // 3 + 1) if first_idx is not None else None
-        aa_total = max(1, tx.cds_len // 3) if tx.cds_len else 0
         aa_pos_str = '{}/{}'.format(aa_pos, aa_total) if aa_pos is not None else ''
 
-        alt_tx = v_alt if tx.strand == '+' else _revcomp(v_alt)
         hgvs_c = ''
-        if first_idx is not None:
-            if alt_len == 0 and last_idx is not None:
+        if first_idx is not None and last_idx is not None:
+            if alt_len == 0:
                 if first_idx == last_idx:
                     hgvs_c = 'c.{}del'.format(first_idx + 1)
                 else:
                     hgvs_c = 'c.{}_{}del'.format(first_idx + 1, last_idx + 1)
-            elif ref_len == 0:
-                hgvs_c = 'c.{}_{}ins{}'.format(first_idx + 1, first_idx + 2, alt_tx)
-            elif last_idx is not None:
+            else:
                 hgvs_c = 'c.{}_{}delins{}'.format(first_idx + 1, last_idx + 1, alt_tx)
 
         # Evaluate consequence using spliced CDS translation when edit sits cleanly inside CDS
@@ -570,9 +633,7 @@ class VariantAnnotator:
             and len(cds_indices) == (last_idx - first_idx + 1)
             and tx.cds_len >= 3
         )
-        if ref_len == 0 and first_idx is not None and alt_len % 3 != 0:
-            conseq, impact = 'frameshift_variant', 'HIGH'
-        elif delta % 3 != 0:
+        if delta % 3 != 0:
             conseq, impact = 'frameshift_variant', 'HIGH'
         elif contiguous_cds:
             mut_cds = tx.cds_seq[:first_idx] + alt_tx + tx.cds_seq[last_idx + 1:]

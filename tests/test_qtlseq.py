@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import shutil
 import subprocess as sbp
 import sys
 import tempfile
@@ -25,10 +26,18 @@ from qtlseq.calling import build_chunks, read_contigs
 from qtlseq.cli import build_qtlplot_parser, build_qtlseq_parser, validate_qtlplot_args, validate_qtlseq_args
 from qtlseq.exec import run_pipeline
 from qtlseq.index import VariantFilter, compute_snp_index, natural_chrom_key, simulate_fn_pair
-from qtlseq.pipeline import PlotConfig, _check_and_save_resume_state, _ref_index_ready, run_plot_pipeline
+from qtlseq.pipeline import (
+    PipelineConfig,
+    PlotConfig,
+    _check_and_save_resume_state,
+    _file_fingerprint,
+    _invalidate_vcf_artifacts,
+    _ref_index_ready,
+    run_plot_pipeline,
+)
 from qtlseq.plotting import _effective_dpi, filter_and_select_contigs, read_contig_lengths, render_plots
 from qtlseq.preprocess import DEFAULT_FASTP_PARAMS, build_fastp_cmd, build_index_cmd, trim_fastqs
-from qtlseq.qc import collect_fastq_metrics, diagnose_parameters, parse_markdup_stats
+from qtlseq.qc import collect_bam_metrics, collect_fastq_metrics, diagnose_parameters, parse_markdup_stats
 from qtlseq.window import compute_sliding_windows, detect_candidate_regions, load_tables, write_candidate_variants
 
 
@@ -584,8 +593,6 @@ class TestQTLseqV3(unittest.TestCase):
                 for idx in range(200):
                     f1.write('@r{}\n{}\n+\n{}\n'.format(idx, s150_1, q150_deg))
                     f2.write('@r{}\n{}\n+\n{}\n'.format(idx, s150_2, 'I' * 150))
-            tp_d150, _ = resolve_fastp_params(deg150_1, deg150_2, None)
-            self.assertIn('-l 75', tp_d150)
 
             deg75_1 = os.path.join(tmp, 'deg75_1.fq.gz')
             deg75_2 = os.path.join(tmp, 'deg75_2.fq.gz')
@@ -596,17 +603,42 @@ class TestQTLseqV3(unittest.TestCase):
                 for idx in range(200):
                     f1.write('@r{}\n{}\n+\n{}\n'.format(idx, s75_1, q75_deg))
                     f2.write('@r{}\n{}\n+\n{}\n'.format(idx, s75_2, 'I' * 75))
-            tp_d75, _ = resolve_fastp_params(deg75_1, deg75_2, None)
-            self.assertTrue('-l 30' in tp_d75 or '-l 25' in tp_d75, msg=tp_d75)
+
+            if shutil.which('fastp'):
+                tp_d150, _ = resolve_fastp_params(deg150_1, deg150_2, None)
+                self.assertIn('-l 75', tp_d150)
+                tp_d75, _ = resolve_fastp_params(deg75_1, deg75_2, None)
+                self.assertTrue('-l 30' in tp_d75 or '-l 25' in tp_d75, msg=tp_d75)
 
             fq1_clean = os.path.join(tmp, 'len_75_1.fq.gz')
             fq2_clean = os.path.join(tmp, 'len_75_2.fq.gz')
+            with mock.patch(
+                'qtlseq.autoparams._probe_fastp_retention',
+                side_effect=[
+                    {'retention': 0.25, 'too_short_frac': 0.70, 'low_qual_frac': 0.05, 'before_reads': 20000},
+                    {'retention': 0.65, 'too_short_frac': 0.30, 'low_qual_frac': 0.05, 'before_reads': 20000},
+                ],
+            ):
+                tp_relax, r_relax = resolve_fastp_params(fq1_clean, fq2_clean, None)
+                self.assertIn('-l 35', tp_relax)
+                self.assertIn('relaxed', r_relax)
+
             with mock.patch(
                 'qtlseq.autoparams._probe_fastp_retention',
                 return_value={'retention': 0.20, 'too_short_frac': 0.05, 'low_qual_frac': 0.75, 'before_reads': 20000},
             ):
                 tp_nonlen, _ = resolve_fastp_params(fq1_clean, fq2_clean, None)
                 self.assertIn('-l 50', tp_nonlen)
+
+            with mock.patch('qtlseq.autoparams._probe_fastp_retention', return_value={'error': 'timeout'}):
+                tp_to, r_to = resolve_fastp_params(fq1_clean, fq2_clean, None)
+                self.assertIn('-l 50', tp_to)
+                self.assertIn('timed out', r_to)
+
+            with mock.patch('qtlseq.autoparams._probe_fastp_retention', return_value={'error': 'failed'}):
+                tp_fail, r_fail = resolve_fastp_params(fq1_clean, fq2_clean, None)
+                self.assertIn('-l 50', tp_fail)
+                self.assertIn('failed', r_fail)
 
             # 4c. Scaffold-level draft assembly window sizing (without species info)
             scaf_contigs = {'scaf_big_{}'.format(i): 500_000 for i in range(200)}
@@ -623,8 +655,8 @@ class TestQTLseqV3(unittest.TestCase):
                 'auto', 'auto', scaf_df, scaf_contigs, tool='qtlseq'
             )
             self.assertEqual(scaf_meta['assembly_level'], 'scaffold-level')
-            self.assertGreaterEqual(w_scaf, 500)
-            self.assertLessEqual(w_scaf, 1800)
+            self.assertGreaterEqual(w_scaf, 10)
+            self.assertLessEqual(w_scaf, 100)
 
             # 4d. Sparse-window guard excludes 1-SNP spike from candidate_regions
             snp_rows = []
@@ -769,6 +801,146 @@ class TestQTLseqV3(unittest.TestCase):
             with open(os.path.join(out_auto, 'qc', 'qc_summary.tsv')) as qfh:
                 qc_tsv = qfh.read()
             self.assertIn('parameter\tresolved\tmin_depth\t4\t', qc_tsv)
+
+    def test_audit_h4_m1_m2_m3_m4_m6_bc_regressions(self):
+        self.assertEqual(PlotConfig(vcf='v.vcf', out='o', pop='BC').min_snpindex, 0.0)
+        self.assertEqual(PipelineConfig(ref='r.fa', parent=[], bulk1=[], bulk2=[], n_bulk1=20, n_bulk2=20, out='o', pop='BC').min_snpindex, 0.0)
+        self.assertEqual(PlotConfig(vcf='v.vcf', out='o', pop='Fn').min_snpindex, 0.3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # H4: --resume rejects changed ref, changed inputs, and invalidates stale VCF
+            out_dir = os.path.join(tmp, 'resume_out')
+            os.makedirs(os.path.join(out_dir, 'bam'), exist_ok=True)
+            os.makedirs(os.path.join(out_dir, 'vcf'), exist_ok=True)
+            ref1 = os.path.join(tmp, 'ref1.fa')
+            ref2 = os.path.join(tmp, 'ref2.fa')
+            fq1 = os.path.join(tmp, 'fq1.fq.gz')
+            fq2 = os.path.join(tmp, 'fq2.fq.gz')
+            for p in (ref1, ref2, fq1, fq2):
+                with open(p, 'w') as fh:
+                    fh.write(p)
+            with open(os.path.join(out_dir, 'bam', 'parent.bam'), 'w') as fh:
+                fh.write('bam')
+            with open(os.path.join(out_dir, 'vcf', 'qtlseq.vcf.gz'), 'w') as fh:
+                fh.write('vcf')
+            with open(os.path.join(out_dir, 'vcf', 'qtlseq.vcf.gz.tbi'), 'w') as fh:
+                fh.write('tbi')
+
+            base_state = {
+                'mode': '1-parent', 'aligner': 'minibwa',
+                'ref': _file_fingerprint(ref1),
+                'inputs': {'parent': {'fastqs': [[_file_fingerprint(fq1), _file_fingerprint(fq1)]], 'bams': []}},
+                'trim': True, 'trim_params': None, 'adapter': None, 'no_auto_params': False,
+                'min_mq': 40, 'min_bq': 18, 'adjust_mq': 50, 'skip_indels': False, 'max_depth': 'auto',
+                'resolved_trim_by_sample': {'parent.0000': {'trim_params': '-l 50', 'reason': 'saved'}},
+            }
+            _check_and_save_resume_state(out_dir, dict(base_state), has_fastqs=True, resume=False)
+
+            bad_ref_state = dict(base_state, ref=_file_fingerprint(ref2))
+            with self.assertRaises(SystemExit):
+                _check_and_save_resume_state(out_dir, bad_ref_state, has_fastqs=True, resume=True)
+
+            bad_in_state = dict(base_state, inputs={'parent': {'fastqs': [[_file_fingerprint(fq2), _file_fingerprint(fq2)]], 'bams': []}})
+            with self.assertRaises(SystemExit):
+                _check_and_save_resume_state(out_dir, bad_in_state, has_fastqs=True, resume=True)
+
+            prev = _check_and_save_resume_state(out_dir, dict(base_state), has_fastqs=True, resume=True)
+            self.assertEqual(prev['resolved_trim_by_sample']['parent.0000']['trim_params'], '-l 50')
+            self.assertTrue(_invalidate_vcf_artifacts(out_dir, 'qtlseq'))
+            self.assertFalse(os.path.exists(os.path.join(out_dir, 'vcf', 'qtlseq.vcf.gz')))
+
+            # M1 + M2: sparse window inside peak yields zero overlapping regions; indel counts respect include_indel
+            reg_dir = os.path.join(tmp, 'regs')
+            os.makedirs(reg_dir, exist_ok=True)
+            rows = []
+            for p in (2_500_000, 2_700_000, 2_900_000, 4_700_000, 4_900_000, 5_100_000):
+                rows.append({'CHROM': 'chr1', 'POSI': p, 'variant': 'snp', 'bulk1_depth': 20, 'bulk2_depth': 20, 'p99': 0.70, 'p95': 0.55, 'delta_SNPindex': 0.85, 'impact': 'HIGH'})
+            rows.append({'CHROM': 'chr1', 'POSI': 4_500_000, 'variant': 'indel', 'bulk1_depth': 20, 'bulk2_depth': 20, 'p99': 0.70, 'p95': 0.55, 'delta_SNPindex': 0.90, 'impact': 'HIGH'})
+            for idx in range(20):
+                rows.append({'CHROM': 'chr2', 'POSI': 100_000 + idx * 50_000, 'variant': 'snp', 'bulk1_depth': 20, 'bulk2_depth': 20, 'p99': 0.70, 'p95': 0.55, 'delta_SNPindex': 0.10, 'impact': 'LOW'})
+            snp_df = pd.DataFrame(rows).sort_values(['CHROM', 'POSI']).reset_index(drop=True)
+            win_df = pd.DataFrame([
+                {'CHROM': 'chr1', 'POSI': 3_000_000, 'mean_p99': 0.70, 'mean_p95': 0.55, 'mean_delta_SNPindex': 0.85},
+                {'CHROM': 'chr1', 'POSI': 3_600_000, 'mean_p99': 0.70, 'mean_p95': 0.55, 'mean_delta_SNPindex': 0.85},
+                {'CHROM': 'chr1', 'POSI': 4_200_000, 'mean_p99': 0.70, 'mean_p95': 0.55, 'mean_delta_SNPindex': 0.85},
+            ])
+            regs_snp = detect_candidate_regions(reg_dir, snp_df, win_df, window_kb=2000, contig_lengths={'chr1': 7_000_000, 'chr2': 2_000_000}, include_indel=False)
+            self.assertEqual(len(regs_snp), 1)
+            for a, b in zip(regs_snp, regs_snp[1:]):
+                if a['CHROM'] == b['CHROM']:
+                    self.assertTrue(b['START'] > a['END'] or a['START'] > b['END'])
+            regs_ind = detect_candidate_regions(reg_dir, snp_df, win_df, window_kb=2000, contig_lengths={'chr1': 7_000_000, 'chr2': 2_000_000}, include_indel=True)
+            self.assertEqual(sum(r['N_HIGH_MOD'] for r in regs_snp), 6)
+            self.assertEqual(sum(r['N_HIGH_MOD'] for r in regs_ind), 7)
+
+            # M3: pure insertion stop_gained + HGVS on (+) and (-) strands + minus-strand disruptive
+            gff_ins = os.path.join(tmp, 'ins.gff3')
+            ref_ins = os.path.join(tmp, 'ins.fa')
+            with open(ref_ins, 'w') as fh:
+                fh.write('>chrP\nATGGGGTAA\n>chrM\nTTACCCCAT\n')
+            with open(gff_ins, 'w') as fh:
+                fh.write('##gff-version 3\n')
+                fh.write('chrP\t.\tgene\t1\t9\t.\t+\t.\tID=gP;Name=GP\n')
+                fh.write('chrP\t.\tmRNA\t1\t9\t.\t+\t.\tID=tP;Parent=gP\n')
+                fh.write('chrP\t.\tCDS\t1\t9\t.\t+\t0\tParent=tP\n')
+                fh.write('chrM\t.\tgene\t1\t9\t.\t-\t.\tID=gM;Name=GM\n')
+                fh.write('chrM\t.\tmRNA\t1\t9\t.\t-\t.\tID=tM;Parent=gM\n')
+                fh.write('chrM\t.\tCDS\t1\t9\t.\t-\t0\tParent=tM\n')
+            ann = VariantAnnotator(ref_ins, gff_ins)
+            ann_p = ann.annotate_variant('chrP', 3, 'G', 'GTAA')
+            self.assertIn('|stop_gained|HIGH|', ann_p)
+            self.assertIn('|c.3_4insTAA|', ann_p)
+            ann_m_stop = ann.annotate_variant('chrM', 6, 'C', 'CTTA')
+            self.assertIn('|stop_gained|HIGH|', ann_m_stop)
+            self.assertIn('|c.3_4insTAA|', ann_m_stop)
+            ann_m_dis = ann.annotate_variant('chrM', 5, 'C', 'CGGG')
+            self.assertIn('|disruptive_inframe_insertion|MODERATE|', ann_m_dis)
+            self.assertIn('|c.4_5insCCC|', ann_m_dis)
+
+            # M4 + M6
+            wheat_lens = {'Chr{}'.format(i): 700_000_000 for i in range(1, 22)}
+            wheat_df = pd.DataFrame({'CHROM': ['Chr1'] * 20, 'POSI': [i * 1000 + 1 for i in range(20)], 'variant': ['snp'] * 20})
+            _, _, _, _, wheat_meta = resolve_window_and_step('auto', 'auto', wheat_df, wheat_lens, tool='qtlseq')
+            self.assertEqual(wheat_meta['assembly_level'], 'chromosome-scale')
+
+            draft_lens = {'scf_{}'.format(i): 100_000 for i in range(5000)}
+            draft_df = pd.DataFrame({'CHROM': ['scf_0'] * 10, 'POSI': [i * 1000 + 1 for i in range(10)], 'variant': ['snp'] * 10})
+            w_draft, _, _, _, draft_meta = resolve_window_and_step('auto', 'auto', draft_df, draft_lens, tool='qtlseq')
+            self.assertEqual(draft_meta['assembly_level'], 'scaffold-level')
+            self.assertLessEqual(w_draft, 50)
+            self.assertEqual(draft_meta['median_chr_bp'], 100_000)
+
+            w_one, _, _, _, one_meta = resolve_window_and_step('auto', 'auto', pd.DataFrame(), {'Chr1': 1_000_000}, tool='qtlseq')
+            self.assertEqual(one_meta['assembly_level'], 'chromosome-scale')
+            self.assertGreaterEqual(w_one, 1)
+
+            diag_same = diagnose_parameters(
+                {
+                    'contig_n50_bp': 500_000, 'fastq': [{
+                        'mode': 'fastp', 'sample_id': 'b', 'retention_rate': 0.25, 'too_short_rate': 0.05,
+                        'before_read1_mean_len': 150.0, 'before_read2_mean_len': 150.0, 'trim_params': '-q 20 -l 100',
+                    }],
+                    'bam': {'bulk1': {'stats_ok': False, 'mapped_rate': None, 'properly_paired_rate': None, 'mq0_rate': 0.0}},
+                    'filter_summary': {'total_vcf_records': 100, 'discard_reasons': {'depth': 50}},
+                    'variant': {'depths': {'bulk1': {'median': 3.0, 'p95': 20.0, 'p99': 30.0}}},
+                    'window': {'median_variants_per_window': 1.0, 'pct_empty_windows': 40.0},
+                },
+                {'min_depth': 3, 'max_depth': 50, 'window': 2000, 'step': 100, 'trim': True},
+                tool='qtlseq',
+                auto_meta={'auto_recommendations': {'rec_min_depth': 3, 'rec_max_depth': 50, 'rec_window_kb': 50, 'contig_n50_bp': 500_000}},
+            )
+            for w_item in diag_same['warnings']:
+                if w_item['parameter'] == '-d / --min-depth':
+                    self.assertNotEqual(w_item.get('suggested_value'), '3')
+                if w_item['parameter'] == '--trim-params':
+                    self.assertIsNone(w_item.get('suggested_value'))
+            self.assertTrue(any(w['parameter'] == 'samtools' for w in diag_same['warnings']))
+
+            fail_proc = sbp.CompletedProcess(['samtools'], returncode=1, stdout='', stderr='err')
+            with mock.patch('qtlseq.qc.sbp.run', return_value=fail_proc):
+                bm_fail = collect_bam_metrics('/nonexistent.bam', 'bulk1')
+            self.assertFalse(bm_fail['stats_ok'])
+            self.assertIsNone(bm_fail['mapped_rate'])
 
 
 if __name__ == '__main__':

@@ -5,6 +5,7 @@ import math
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -87,13 +88,13 @@ def _probe_fastp_retention(r1, r2, min_len, adapter=None, max_reads=20000):
             cmd.extend(shlex.split(_format_fastp_params(min_len)))
             res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
             if res.returncode != 0 or not os.path.isfile(json_path):
-                return None
+                return {'error': 'failed'}
             with open(json_path, 'r') as fh:
                 data = json.load(fh)
             summary = data.get('summary') or {}
             before_reads = int((summary.get('before_filtering') or {}).get('total_reads', 0) or 0)
             if before_reads <= 0:
-                return None
+                return {'error': 'failed'}
             after_reads = int((summary.get('after_filtering') or {}).get('total_reads', 0) or 0)
             fr = data.get('filtering_result') or {}
             too_short = int(fr.get('too_short_reads', 0) or 0)
@@ -104,8 +105,10 @@ def _probe_fastp_retention(r1, r2, min_len, adapter=None, max_reads=20000):
                 'low_qual_frac': low_qual / float(before_reads),
                 'before_reads': before_reads,
             }
+    except subprocess.TimeoutExpired:
+        return {'error': 'timeout'}
     except Exception:
-        return None
+        return {'error': 'failed'}
 
 
 def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False, adapter=None):
@@ -131,7 +134,26 @@ def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False, ad
     mean_len = min(lens)
     l_start = max(25, min(120, int(5 * _round_half_up((mean_len * 0.65) / 5.0))))
     probe0 = _probe_fastp_retention(r1, r2, l_start, adapter=adapter)
-    if probe0 is None:
+    if probe0 is None or 'error' in probe0:
+        err_kind = probe0.get('error') if isinstance(probe0, dict) else 'unavailable'
+        if err_kind == 'timeout':
+            sys.stderr.write(
+                'Warning: fastp retention probe timed out after 30s on "{}"; using length-derived -l {}.\n'.format(
+                    os.path.basename(r1), l_start
+                )
+            )
+            return _format_fastp_params(l_start), (
+                'auto fallback (fastp probe timed out; raw mean length {:.1f} bp -> -l {})'.format(mean_len, l_start)
+            )
+        if err_kind == 'failed':
+            sys.stderr.write(
+                'Warning: fastp retention probe failed on "{}"; using length-derived -l {}.\n'.format(
+                    os.path.basename(r1), l_start
+                )
+            )
+            return _format_fastp_params(l_start), (
+                'auto fallback (fastp probe failed; raw mean length {:.1f} bp -> -l {})'.format(mean_len, l_start)
+            )
         return _format_fastp_params(l_start), 'auto from raw read mean length {:.1f} bp -> -l {}'.format(mean_len, l_start)
 
     target_retention = 0.50
@@ -153,7 +175,7 @@ def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False, ad
     best_p = probe0
     for cand_l in [c for c in FASTP_MIN_LEN_LADDER if c < l_start]:
         p = _probe_fastp_retention(r1, r2, cand_l, adapter=adapter)
-        if p is None:
+        if p is None or 'error' in p:
             continue
         if p['retention'] > best_p['retention']:
             best_l = cand_l
@@ -400,17 +422,22 @@ def resolve_min_contig_len(requested_min_contig_len, contig_lengths, no_auto_par
     return rec_len, reason, rec_len
 
 
-def _compute_n50(lengths):
+def _compute_n50_l50(lengths):
+    """Return (n50_bp, l50) for positive contig lengths."""
     vals = sorted((int(x) for x in lengths if x and int(x) > 0), reverse=True)
     if not vals:
-        return 0.0
+        return 0.0, 0
     half = sum(vals) / 2.0
     acc = 0
-    for length in vals:
+    for idx, length in enumerate(vals, start=1):
         acc += length
         if acc >= half:
-            return float(length)
-    return float(vals[-1])
+            return float(length), idx
+    return float(vals[-1]), len(vals)
+
+
+def _compute_n50(lengths):
+    return _compute_n50_l50(lengths)[0]
 
 
 def _choose_step_kb(resolved_window_kb):
@@ -449,17 +476,22 @@ def resolve_window_and_step(
         all_lens = [int(v) for v in used_df.groupby('CHROM')['POSI'].max().tolist() if v > 0]
 
     total_bp = float(sum(all_lens)) if all_lens else 2_000_000.0
-    n50_bp = _compute_n50(all_lens) if all_lens else 2_000_000.0
-    is_scaffold_level = (len(all_lens) > 20) and (n50_bp < total_bp / 20.0)
-    scale_bp = max(n50_bp, total_bp / 20.0) if all_lens else 2_000_000.0
-    effective_genome_bp = total_bp
+    n50_bp, l50 = _compute_n50_l50(all_lens) if all_lens else (2_000_000.0, 1)
+    true_median_bp = float(np.median(all_lens)) if all_lens else 2_000_000.0
+    is_scaffold_level = (l50 > 50) or (len(all_lens) > 50 and n50_bp < 2_000_000.0)
     n_vars = int(len(used_df)) if used_df is not None else 0
 
-    min_phys_kb = max(1, _round_half_up((scale_bp / 1000.0) * 0.025))
-    max_phys_kb = max(min_phys_kb, _round_half_up((scale_bp / 1000.0) * 0.09))
+    if is_scaffold_level:
+        n50_kb = max(1.0, n50_bp / 1000.0)
+        max_phys_kb = max(1, _round_half_up(n50_kb * 0.50))
+        min_phys_kb = min(max_phys_kb, max(5, _round_half_up(n50_kb * 0.10)))
+    else:
+        scale_bp = n50_bp if all_lens else 2_000_000.0
+        min_phys_kb = max(1, _round_half_up((scale_bp / 1000.0) * 0.025))
+        max_phys_kb = max(min_phys_kb, _round_half_up((scale_bp / 1000.0) * 0.09))
 
     target_vars = 10.0 if tool == 'mutmap' else 30.0
-    vars_per_kb = (n_vars / max(1.0, effective_genome_bp / 1000.0)) if n_vars > 0 else 0.0
+    vars_per_kb = (n_vars / max(1.0, total_bp / 1000.0)) if n_vars > 0 else 0.0
     raw_kb = (target_vars / vars_per_kb) if vars_per_kb > 0 else float(max_phys_kb)
     clamped_kb = max(float(min_phys_kb), min(float(max_phys_kb), raw_kb))
     rec_window_kb = _snap_log_grid(clamped_kb, WINDOW_GRID_KB, lo=min_phys_kb, hi=max_phys_kb)
@@ -476,8 +508,8 @@ def resolve_window_and_step(
     else:
         res_window = rec_window_kb
         if is_scaffold_level:
-            reason_w = 'auto from scaffold-level assembly ({:.1f} Mb total, N50 {:.2f} Mb) & {:.1f} variants/Mb'.format(
-                total_bp / 1e6, n50_bp / 1e6, vars_per_kb * 1000.0
+            reason_w = 'auto from scaffold-level assembly ({:.1f} Mb total, N50 {:.2f} Mb, L50={}) & {:.1f} variants/Mb'.format(
+                total_bp / 1e6, n50_bp / 1e6, l50, vars_per_kb * 1000.0
             )
         else:
             reason_w = 'auto from contig N50 {:.2f} Mb & {:.1f} variants/Mb'.format(
@@ -502,8 +534,9 @@ def resolve_window_and_step(
     rec_meta = {
         'rec_window_kb': rec_window_kb,
         'rec_step_kb': rec_step_kb,
-        'median_chr_bp': int(round(scale_bp)),
+        'median_chr_bp': int(round(true_median_bp)),
         'contig_n50_bp': int(round(n50_bp)),
+        'contig_l50': int(l50),
         'assembly_level': 'scaffold-level' if is_scaffold_level else 'chromosome-scale',
         'variants_per_mb': round(vars_per_kb * 1000.0, 2),
     }
