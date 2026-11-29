@@ -558,15 +558,125 @@ class TestQTLseqV3(unittest.TestCase):
         self.assertEqual((w_lg, s_lg), (1000, 50))
 
         with tempfile.TemporaryDirectory() as tmp:
-            # 4. Auto fastp -l scaling by raw read length
-            for rlen, exp_l in ((36, '-l 25'), (50, '-l 35'), (75, '-l 50'), (150, '-l 50')):
+            # 4. Auto fastp -l scaling by raw read length (including 100/150/250+ bp)
+            for rlen, exp_l in (
+                (36, '-l 25'), (50, '-l 35'), (75, '-l 50'),
+                (100, '-l 65'), (150, '-l 100'), (250, '-l 120'),
+            ):
                 fq1 = os.path.join(tmp, 'len_{}_1.fq.gz'.format(rlen))
                 fq2 = os.path.join(tmp, 'len_{}_2.fq.gz'.format(rlen))
+                seq1 = ('ACGTACGTAC' * ((rlen // 10) + 1))[:rlen]
+                seq2 = ('TGCATGCATG' * ((rlen // 10) + 1))[:rlen]
                 with gzip.open(fq1, 'wt') as f1, gzip.open(fq2, 'wt') as f2:
-                    f1.write('@r1\n{}\n+\n{}\n'.format('A' * rlen, 'I' * rlen))
-                    f2.write('@r1\n{}\n+\n{}\n'.format('C' * rlen, 'I' * rlen))
+                    for idx in range(20):
+                        f1.write('@r{}\n{}\n+\n{}\n'.format(idx, seq1, 'I' * rlen))
+                        f2.write('@r{}\n{}\n+\n{}\n'.format(idx, seq2, 'I' * rlen))
                 tp, _ = resolve_fastp_params(fq1, fq2, None)
                 self.assertIn(exp_l, tp)
+
+            # 4b. Degraded 150bp & 75bp FASTQ probing + non-length quality loss guard
+            deg150_1 = os.path.join(tmp, 'deg150_1.fq.gz')
+            deg150_2 = os.path.join(tmp, 'deg150_2.fq.gz')
+            s150_1 = ('ACGTACGTAC' * 15)
+            s150_2 = ('TGCATGCATG' * 15)
+            q150_deg = ('I' * 82) + ('#' * 68)
+            with gzip.open(deg150_1, 'wt') as f1, gzip.open(deg150_2, 'wt') as f2:
+                for idx in range(200):
+                    f1.write('@r{}\n{}\n+\n{}\n'.format(idx, s150_1, q150_deg))
+                    f2.write('@r{}\n{}\n+\n{}\n'.format(idx, s150_2, 'I' * 150))
+            tp_d150, _ = resolve_fastp_params(deg150_1, deg150_2, None)
+            self.assertIn('-l 75', tp_d150)
+
+            deg75_1 = os.path.join(tmp, 'deg75_1.fq.gz')
+            deg75_2 = os.path.join(tmp, 'deg75_2.fq.gz')
+            s75_1 = ('ACGTACGTAC' * 8)[:75]
+            s75_2 = ('TGCATGCATG' * 8)[:75]
+            q75_deg = ('I' * 33) + ('#' * 42)
+            with gzip.open(deg75_1, 'wt') as f1, gzip.open(deg75_2, 'wt') as f2:
+                for idx in range(200):
+                    f1.write('@r{}\n{}\n+\n{}\n'.format(idx, s75_1, q75_deg))
+                    f2.write('@r{}\n{}\n+\n{}\n'.format(idx, s75_2, 'I' * 75))
+            tp_d75, _ = resolve_fastp_params(deg75_1, deg75_2, None)
+            self.assertTrue('-l 30' in tp_d75 or '-l 25' in tp_d75, msg=tp_d75)
+
+            fq1_clean = os.path.join(tmp, 'len_75_1.fq.gz')
+            fq2_clean = os.path.join(tmp, 'len_75_2.fq.gz')
+            with mock.patch(
+                'qtlseq.autoparams._probe_fastp_retention',
+                return_value={'retention': 0.20, 'too_short_frac': 0.05, 'low_qual_frac': 0.75, 'before_reads': 20000},
+            ):
+                tp_nonlen, _ = resolve_fastp_params(fq1_clean, fq2_clean, None)
+                self.assertIn('-l 50', tp_nonlen)
+
+            # 4c. Scaffold-level draft assembly window sizing (without species info)
+            scaf_contigs = {'scaf_big_{}'.format(i): 500_000 for i in range(200)}
+            for i in range(1800):
+                scaf_contigs['scaf_sm_{}'.format(i)] = 166_667
+            for i in range(500):
+                scaf_contigs['ctg_tiny_{}'.format(i)] = 20_000
+            scaf_df = pd.DataFrame({
+                'CHROM': ['scaf_big_{}'.format(i % 200) for i in range(40_000)],
+                'POSI': [1 + (i * 10) % 490_000 for i in range(40_000)],
+                'variant': ['snp'] * 40_000,
+            })
+            w_scaf, _, s_scaf, _, scaf_meta = resolve_window_and_step(
+                'auto', 'auto', scaf_df, scaf_contigs, tool='qtlseq'
+            )
+            self.assertEqual(scaf_meta['assembly_level'], 'scaffold-level')
+            self.assertGreaterEqual(w_scaf, 500)
+            self.assertLessEqual(w_scaf, 1800)
+
+            # 4d. Sparse-window guard excludes 1-SNP spike from candidate_regions
+            snp_rows = []
+            for idx in range(24):
+                snp_rows.append({
+                    'CHROM': 'Chr01', 'POSI': 100_000 + idx * 350_000, 'variant': 'snp',
+                    'bulk1_depth': 20, 'bulk2_depth': 20,
+                    'p99': 0.85, 'p95': 0.65,
+                    'bulk1_SNPindex': 0.5, 'bulk2_SNPindex': 0.5, 'delta_SNPindex': 0.0,
+                })
+            snp_rows.append({
+                'CHROM': 'Chr01', 'POSI': 10_000_000, 'variant': 'snp',
+                'bulk1_depth': 20, 'bulk2_depth': 20,
+                'p99': 0.85, 'p95': 0.65,
+                'bulk1_SNPindex': 1.0, 'bulk2_SNPindex': 0.0, 'delta_SNPindex': 1.0,
+            })
+            for idx in range(5):
+                snp_rows.append({
+                    'CHROM': 'Chr01', 'POSI': 25_000_000 + idx * 50_000, 'variant': 'snp',
+                    'bulk1_depth': 20, 'bulk2_depth': 20,
+                    'p99': 0.85, 'p95': 0.65,
+                    'bulk1_SNPindex': 0.95, 'bulk2_SNPindex': 0.05, 'delta_SNPindex': 0.90,
+                })
+            sp_snp_df = pd.DataFrame(snp_rows).sort_values('POSI').reset_index(drop=True)
+            sp_win_df = pd.DataFrame([
+                {'CHROM': 'Chr01', 'POSI': 10_000_000, 'mean_p99': 0.85, 'mean_p95': 0.65,
+                 'mean_bulk1_SNPindex': 1.0, 'mean_bulk2_SNPindex': 0.0, 'mean_delta_SNPindex': 1.0},
+                {'CHROM': 'Chr01', 'POSI': 25_100_000, 'mean_p99': 0.85, 'mean_p95': 0.65,
+                 'mean_bulk1_SNPindex': 0.95, 'mean_bulk2_SNPindex': 0.05, 'mean_delta_SNPindex': 0.90},
+            ])
+            guard_dir = os.path.join(tmp, 'guard')
+            os.makedirs(guard_dir, exist_ok=True)
+            guard_regs = detect_candidate_regions(guard_dir, sp_snp_df, sp_win_df, window_kb=1000)
+            self.assertEqual(len(guard_regs), 1)
+            self.assertEqual(guard_regs[0]['PEAK_POS'], 25_100_000)
+
+            # 4e. diagnose_parameters does not suggest raising -l above 25 bp floor
+            diag_floor = diagnose_parameters(
+                {
+                    'fastq': [{
+                        'mode': 'fastp', 'sample_id': 'bulk1.0000', 'retention_rate': 0.45,
+                        'before_read1_mean_len': 75.0, 'before_read2_mean_len': 75.0,
+                        'trim_params': '-q 20 -l 25 --cut_front --cut_tail --cut_window_size 4 --cut_mean_quality 15',
+                    }],
+                    'bam': {}, 'filter_summary': {}, 'variant': {}, 'window': {},
+                },
+                {'trim': True, 'trim_params': '-q 20 -l 50'},
+                tool='qtlseq',
+            )
+            trim_warns = [w for w in diag_floor['warnings'] if w['parameter'] == '--trim-params']
+            self.assertEqual(len(trim_warns), 1)
+            self.assertIsNone(trim_warns[0]['suggested_value'])
 
             # 5. CLI trimming default-ON for FASTQ, --no-trim, BAM-only, and conflict errors
             ref = os.path.join(tmp, 'r.fa')

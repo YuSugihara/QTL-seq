@@ -413,7 +413,14 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         'min_contig_len': reason_mcl,
         'seed': reason_seed,
     }
-    if trim_auto.get('reason'):
+    trim_by_sample = (upstream_qc or {}).get('trim_params_by_sample') or {}
+    unique_trim = {v.get('trim_params') for v in trim_by_sample.values() if v.get('trim_params')}
+    if len(unique_trim) > 1:
+        auto_reasons['trim_params'] = '; '.join(
+            '{}: {} ({})'.format(sid, info.get('trim_params', ''), info.get('reason', ''))
+            for sid, info in trim_by_sample.items()
+        )
+    elif trim_auto.get('reason'):
         auto_reasons['trim_params'] = trim_auto['reason']
 
     auto_recommendations = {}
@@ -480,7 +487,8 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
     os.makedirs(candidates_dir, exist_ok=True)
     os.makedirs(plots_dir, exist_ok=True)
     summary['candidate_regions'] = detect_candidate_regions(
-        candidates_dir, snp_df, win_df, res_window, contig_lengths=contig_lengths
+        candidates_dir, snp_df, win_df, res_window,
+        contig_lengths=contig_lengths, include_indel=cfg.indel,
     )
     summary['top_candidates'] = write_candidate_variants(
         candidates_dir, snp_df, active_vcf, has_annotation=has_annotation
@@ -600,6 +608,7 @@ def run_full_pipeline(cfg: PipelineConfig):
     fastq_qc_list = []
     bam_qc_dict = {}
     last_trim_info = {}
+    trim_info_by_sample = {}
 
     for label, fastqs, bams in sample_groups:
         out_bam = os.path.join(cfg.out, 'bam', '{}.bam'.format(label))
@@ -611,16 +620,20 @@ def run_full_pipeline(cfg: PipelineConfig):
                 r1, r2 = pair.split(',')
                 sample_id = '{}.0{:03d}'.format(label, idx)
                 fjson = os.path.join(cfg.out, 'qc', 'fastp', '{}.json'.format(sample_id))
-                if effective_trim and not last_trim_info:
-                    tp, tr = resolve_fastp_params(r1, r2, cfg.trim_params, no_auto_params=cfg.no_auto_params)
-                    last_trim_info = {'trim_params': tp, 'reason': tr}
-                fastq_qc_list.append(
-                    collect_fastq_metrics(
-                        r1, r2, sample_id, label,
-                        fastp_json=fjson if (effective_trim and os.path.isfile(fjson)) else None,
-                        ref_len_bp=ref_len_bp,
-                    )
+                fq_m = collect_fastq_metrics(
+                    r1, r2, sample_id, label,
+                    fastp_json=fjson if (effective_trim and os.path.isfile(fjson)) else None,
+                    ref_len_bp=ref_len_bp,
                 )
+                if effective_trim:
+                    tp, tr = resolve_fastp_params(
+                        r1, r2, cfg.trim_params, no_auto_params=cfg.no_auto_params, adapter=cfg.adapter
+                    )
+                    last_trim_info = {'trim_params': tp, 'reason': tr}
+                    trim_info_by_sample[sample_id] = last_trim_info
+                    fq_m['trim_params'] = tp
+                    fq_m['trim_reason'] = tr
+                fastq_qc_list.append(fq_m)
         else:
             chunk_bams = []
             for idx, bam in enumerate(bams):
@@ -634,9 +647,10 @@ def run_full_pipeline(cfg: PipelineConfig):
                 fjson = None
                 if effective_trim:
                     eff_trim_params, trim_reason = resolve_fastp_params(
-                        r1, r2, cfg.trim_params, no_auto_params=cfg.no_auto_params
+                        r1, r2, cfg.trim_params, no_auto_params=cfg.no_auto_params, adapter=cfg.adapter
                     )
                     last_trim_info = {'trim_params': eff_trim_params, 'reason': trim_reason}
+                    trim_info_by_sample[sample_id] = last_trim_info
                     if cfg.trim_params is None and not cfg.no_auto_params:
                         print(
                             timestamp(),
@@ -651,9 +665,10 @@ def run_full_pipeline(cfg: PipelineConfig):
                         adapter=cfg.adapter, trim_params=eff_trim_params,
                     )
                     fjson = os.path.join(cfg.out, 'qc', 'fastp', '{}.json'.format(sample_id))
-                    fastq_qc_list.append(
-                        collect_fastq_metrics(r1, r2, sample_id, label, fastp_json=fjson, ref_len_bp=ref_len_bp)
-                    )
+                    fq_m = collect_fastq_metrics(r1, r2, sample_id, label, fastp_json=fjson, ref_len_bp=ref_len_bp)
+                    fq_m['trim_params'] = eff_trim_params
+                    fq_m['trim_reason'] = trim_reason
+                    fastq_qc_list.append(fq_m)
                     r1, r2 = r1_t, r2_t
                 else:
                     fastq_qc_list.append(
@@ -740,5 +755,6 @@ def run_full_pipeline(cfg: PipelineConfig):
         'fastq': fastq_qc_list,
         'bam': bam_qc_dict,
         'auto_trim': last_trim_info,
+        'trim_params_by_sample': trim_info_by_sample,
     }
     return run_plot_pipeline(plot_cfg, upstream_qc=upstream_qc)

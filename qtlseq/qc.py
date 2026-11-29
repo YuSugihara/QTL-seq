@@ -416,28 +416,63 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                 float(fq.get('before_read1_mean_len', 0.0) or 0.0),
                 float(fq.get('before_read2_mean_len', 0.0) or 0.0),
             )
-            if ret < 0.60:
+            sample_min_len = _extract_fastp_min_len(fq.get('trim_params') or params.get('trim_params'))
+            if ret < 0.50:
+                if sample_min_len <= 25:
+                    warnings_out.append({
+                        'severity': 'warning',
+                        'stage': 'fastq',
+                        'sample': sid,
+                        'parameter': '--trim-params',
+                        'message': (
+                            'fastp kept only {:.1f}% of reads even at minimum -l {} bp '
+                            '(mean raw len {:.1f} bp); severe read-quality decay or short fragments are present.'.format(
+                                ret * 100.0, sample_min_len, mean_len
+                            )
+                        ),
+                        'suggested_value': None,
+                    })
+                else:
+                    sug_l = (
+                        max(25, min(sample_min_len - 5, int(mean_len * 0.5)))
+                        if mean_len > 0 else max(25, sample_min_len - 10)
+                    )
+                    warnings_out.append({
+                        'severity': 'warning',
+                        'stage': 'fastq',
+                        'sample': sid,
+                        'parameter': '--trim-params',
+                        'message': (
+                            'fastp kept only {:.1f}% of reads (mean len {:.1f} bp vs -l {}); '
+                            'lower "-l" if short reads are being dropped.'.format(
+                                ret * 100.0, mean_len, sample_min_len
+                            )
+                        ),
+                        'suggested_value': '-q 20 -l {}'.format(sug_l),
+                    })
+            elif ret < 0.65:
+                after_q30 = float(fq.get('after_q30_rate', 0.0) or 0.0) * 100.0
                 warnings_out.append({
-                    'severity': 'warning',
+                    'severity': 'info',
                     'stage': 'fastq',
                     'sample': sid,
                     'parameter': '--trim-params',
                     'message': (
-                        'fastp kept only {:.1f}% of reads (mean len {:.1f} bp vs -l {}); '
-                        'lower "-l" if short reads are being dropped.'.format(
-                            ret * 100.0, mean_len, fastp_min_len
+                        'fastp retained {:.1f}% of reads at -l {} bp '
+                        '(moderate trimming loss; post-trim Q30={:.1f}%).'.format(
+                            ret * 100.0, sample_min_len, after_q30
                         )
                     ),
-                    'suggested_value': '-q 20 -l {}'.format(max(25, min(50, int(mean_len * 0.65)))) if mean_len > 0 else '-l 35',
+                    'suggested_value': None,
                 })
-            elif 0 < mean_len <= fastp_min_len + 10:
+            elif 0 < mean_len <= sample_min_len + 10:
                 warnings_out.append({
                     'severity': 'info',
                     'stage': 'fastq',
                     'sample': sid,
                     'parameter': '--trim-params',
                     'message': 'Raw read length ({:.1f} bp) is close to fastp -l {} threshold.'.format(
-                        mean_len, fastp_min_len
+                        mean_len, sample_min_len
                     ),
                     'suggested_value': None,
                 })
@@ -645,7 +680,23 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
     if wqc:
         med_w = float(wqc.get('median_variants_per_window', 0.0) or 0.0)
         pct_empty = float(wqc.get('pct_empty_windows', 0.0) or 0.0)
-        if med_w < 5.0 or pct_empty > 30.0:
+        low_depth_root = bool(sample_medians and min(sample_medians) < 4.0)
+        rec_win = auto_recs.get('rec_window_kb')
+        if pct_empty > 30.0 and low_depth_root:
+            warnings_out.append({
+                'severity': 'warning',
+                'stage': 'window',
+                'sample': tool,
+                'parameter': '-w / --window',
+                'message': (
+                    'Sparse sliding windows (median {:.1f} variants/window, {:.1f}% empty at -w {} kb), '
+                    'likely driven by low sequencing depth ({:.1f}x) rather than window size.'.format(
+                        med_w, pct_empty, win_kb, min(sample_medians)
+                    )
+                ),
+                'suggested_value': None,
+            })
+        elif pct_empty > 30.0 or med_w < 3.0 or (med_w < 5.0 and (rec_win is None or win_kb < int(rec_win))):
             warnings_out.append({
                 'severity': 'warning',
                 'stage': 'window',
@@ -655,7 +706,7 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                     'Sparse sliding windows (median {:.1f} variants/window, {:.1f}% empty at -w {} kb); '
                     'consider increasing "-w".'.format(med_w, pct_empty, win_kb)
                 ),
-                'suggested_value': str(auto_recs.get('rec_window_kb') or (win_kb * 2)),
+                'suggested_value': str(max(win_kb, int(rec_win)) if rec_win else (win_kb * 2)),
             })
         elif med_w > 500.0:
             warnings_out.append({
@@ -708,6 +759,8 @@ def write_qc_outputs(out_dir, qc_data):
             rows.append(('fastq', sid, 'retention_rate', fq.get('retention_rate'), 'after / before reads'))
             rows.append(('fastq', sid, 'before_read1_mean_len', fq.get('before_read1_mean_len'), 'bp'))
             rows.append(('fastq', sid, 'after_q30_rate', fq.get('after_q30_rate'), 'Q30 fraction after trimming'))
+            if fq.get('trim_params'):
+                rows.append(('fastq', sid, 'trim_params', fq.get('trim_params'), fq.get('trim_reason', '')))
             if fq.get('est_trimmed_coverage') is not None:
                 rows.append(('fastq', sid, 'est_trimmed_coverage', fq.get('est_trimmed_coverage'), 'trimmed bases / ref bp'))
         else:

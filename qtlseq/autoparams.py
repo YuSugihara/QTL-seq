@@ -1,8 +1,11 @@
 """Automatic QC-driven parameter resolution and reproducibility helpers for QTL-seq."""
 
+import json
 import math
 import os
 import shlex
+import subprocess
+import tempfile
 
 import numpy as np
 
@@ -27,12 +30,13 @@ CLASSIC_DEFAULTS = {
 }
 
 WINDOW_GRID_KB = (
-    1, 2, 5, 10, 20, 50, 100, 200, 250, 500, 1000, 2000, 3000, 4000, 5000, 10000, 20000, 50000
+    1, 2, 5, 10, 20, 50, 100, 200, 250, 500, 1000, 2000, 3000, 4000, 5000, 10000, 15000, 20000, 50000
 )
 STEP_GRID_KB = (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)
 CONTIG_LEN_GRID_BP = (
     10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 50_000_000
 )
+FASTP_MIN_LEN_LADDER = (100, 75, 65, 50, 35, 30, 25)
 
 
 def is_auto(val):
@@ -55,8 +59,57 @@ def _snap_log_grid(val, grid, lo=None, hi=None):
     return min(cands, key=lambda g: (abs(math.log(float(g)) - math.log(target)), g))
 
 
-def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False):
-    """Resolve fastp CLI parameter string, auto-scaling -l from raw read length by default."""
+def _format_fastp_params(min_len):
+    return '-q 20 -l {} --cut_front --cut_tail --cut_window_size 4 --cut_mean_quality 15'.format(int(min_len))
+
+
+def _probe_fastp_retention(r1, r2, min_len, adapter=None, max_reads=20000):
+    """Run a fast QC-only fastp probe on a read subset to measure retention and drop causes."""
+    if not (r1 and r2 and os.path.isfile(r1) and os.path.isfile(r2)):
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            json_path = os.path.join(tmpdir, 'probe.json')
+            html_path = os.path.join(tmpdir, 'probe.html')
+            cmd = [
+                'fastp',
+                '-w', '2',
+                '-i', r1,
+                '-I', r2,
+                '-j', json_path,
+                '-h', html_path,
+                '--reads_to_process', str(int(max_reads)),
+            ]
+            if adapter:
+                cmd.extend(['--adapter_fasta', adapter])
+            else:
+                cmd.append('--detect_adapter_for_pe')
+            cmd.extend(shlex.split(_format_fastp_params(min_len)))
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if res.returncode != 0 or not os.path.isfile(json_path):
+                return None
+            with open(json_path, 'r') as fh:
+                data = json.load(fh)
+            summary = data.get('summary') or {}
+            before_reads = int((summary.get('before_filtering') or {}).get('total_reads', 0) or 0)
+            if before_reads <= 0:
+                return None
+            after_reads = int((summary.get('after_filtering') or {}).get('total_reads', 0) or 0)
+            fr = data.get('filtering_result') or {}
+            too_short = int(fr.get('too_short_reads', 0) or 0)
+            low_qual = int(fr.get('low_quality_reads', 0) or 0)
+            return {
+                'retention': after_reads / float(before_reads),
+                'too_short_frac': too_short / float(before_reads),
+                'low_qual_frac': low_qual / float(before_reads),
+                'before_reads': before_reads,
+            }
+    except Exception:
+        return None
+
+
+def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False, adapter=None):
+    """Resolve fastp CLI parameter string via strict-first subset probing."""
     if requested_trim_params is not None:
         return str(requested_trim_params), 'user-specified'
     if no_auto_params:
@@ -76,9 +129,57 @@ def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False):
         return DEFAULT_FASTP_PARAMS, 'auto fallback (could not sample raw read length)'
 
     mean_len = min(lens)
-    auto_l = max(25, min(50, int(5 * _round_half_up((mean_len * 0.65) / 5.0))))
-    params_str = '-q 20 -l {} --cut_front --cut_tail --cut_window_size 4 --cut_mean_quality 15'.format(auto_l)
-    return params_str, 'auto from raw read mean length {:.1f} bp -> -l {}'.format(mean_len, auto_l)
+    l_start = max(25, min(120, int(5 * _round_half_up((mean_len * 0.65) / 5.0))))
+    probe0 = _probe_fastp_retention(r1, r2, l_start, adapter=adapter)
+    if probe0 is None:
+        return _format_fastp_params(l_start), 'auto from raw read mean length {:.1f} bp -> -l {}'.format(mean_len, l_start)
+
+    target_retention = 0.50
+    too_short_trigger = 0.30
+    if probe0['retention'] >= target_retention:
+        return _format_fastp_params(l_start), (
+            'auto fastp probe ({} reads, mean {:.1f} bp): -l {} retained {:.1f}%'.format(
+                probe0['before_reads'], mean_len, l_start, probe0['retention'] * 100.0
+            )
+        )
+    if probe0['too_short_frac'] < too_short_trigger:
+        return _format_fastp_params(l_start), (
+            'auto fastp probe ({} reads, mean {:.1f} bp): -l {} retained {:.1f}% (non-length quality loss; kept strict)'.format(
+                probe0['before_reads'], mean_len, l_start, probe0['retention'] * 100.0
+            )
+        )
+
+    best_l = l_start
+    best_p = probe0
+    for cand_l in [c for c in FASTP_MIN_LEN_LADDER if c < l_start]:
+        p = _probe_fastp_retention(r1, r2, cand_l, adapter=adapter)
+        if p is None:
+            continue
+        if p['retention'] > best_p['retention']:
+            best_l = cand_l
+            best_p = p
+        if p['retention'] >= target_retention:
+            best_l = cand_l
+            best_p = p
+            break
+
+    if best_l != l_start:
+        return _format_fastp_params(best_l), (
+            'auto fastp probe ({} reads, mean {:.1f} bp): -l {} retained {:.1f}% ({:.1f}% too_short) -> relaxed to -l {} ({:.1f}% retained)'.format(
+                probe0['before_reads'],
+                mean_len,
+                l_start,
+                probe0['retention'] * 100.0,
+                probe0['too_short_frac'] * 100.0,
+                best_l,
+                best_p['retention'] * 100.0,
+            )
+        )
+    return _format_fastp_params(l_start), (
+        'auto fastp probe ({} reads, mean {:.1f} bp): -l {} retained {:.1f}% (already at floor)'.format(
+            probe0['before_reads'], mean_len, l_start, probe0['retention'] * 100.0
+        )
+    )
 
 
 def resolve_mpileup_max_depth(requested_max_depth, bam_qc_dict, no_auto_params=False):
@@ -299,6 +400,19 @@ def resolve_min_contig_len(requested_min_contig_len, contig_lengths, no_auto_par
     return rec_len, reason, rec_len
 
 
+def _compute_n50(lengths):
+    vals = sorted((int(x) for x in lengths if x and int(x) > 0), reverse=True)
+    if not vals:
+        return 0.0
+    half = sum(vals) / 2.0
+    acc = 0
+    for length in vals:
+        acc += length
+        if acc >= half:
+            return float(length)
+    return float(vals[-1])
+
+
 def _choose_step_kb(resolved_window_kb):
     """Choose a clean step size (~window/20) preferring exact divisors of resolved_window_kb."""
     target = max(1.0, float(resolved_window_kb) / 20.0)
@@ -322,7 +436,7 @@ def resolve_window_and_step(
     include_indel=False,
     no_auto_params=False,
 ):
-    """Resolve (-w/--window, -s/--step) in kb from major chromosome lengths & variant density."""
+    """Resolve (-w/--window, -s/--step) in kb from assembly N50/scale & variant density."""
     if snp_df is not None and not snp_df.empty:
         used_df = snp_df if include_indel else snp_df[snp_df['variant'] == 'snp']
         if used_df.empty:
@@ -330,20 +444,19 @@ def resolve_window_and_step(
     else:
         used_df = snp_df
 
-    rec_mcl, _, _, _ = compute_recommended_min_contig_len(contig_lengths)
     all_lens = [int(v) for v in (contig_lengths or {}).values() if v and int(v) > 0]
-    major_lens = [L for L in all_lens if L >= rec_mcl] if rec_mcl > 0 else all_lens
+    if not all_lens and used_df is not None and not used_df.empty:
+        all_lens = [int(v) for v in used_df.groupby('CHROM')['POSI'].max().tolist() if v > 0]
 
-    if not major_lens and used_df is not None and not used_df.empty:
-        spans = [int(v) for v in used_df.groupby('CHROM')['POSI'].max().tolist() if v > 0]
-        major_lens = spans
-
-    median_chr_bp = float(np.median(major_lens)) if major_lens else 2_000_000.0
-    effective_genome_bp = float(sum(major_lens)) if major_lens else median_chr_bp
+    total_bp = float(sum(all_lens)) if all_lens else 2_000_000.0
+    n50_bp = _compute_n50(all_lens) if all_lens else 2_000_000.0
+    is_scaffold_level = (len(all_lens) > 20) and (n50_bp < total_bp / 20.0)
+    scale_bp = max(n50_bp, total_bp / 20.0) if all_lens else 2_000_000.0
+    effective_genome_bp = total_bp
     n_vars = int(len(used_df)) if used_df is not None else 0
 
-    min_phys_kb = max(1, _round_half_up((median_chr_bp / 1000.0) * 0.025))
-    max_phys_kb = max(min_phys_kb, _round_half_up((median_chr_bp / 1000.0) * 0.15))
+    min_phys_kb = max(1, _round_half_up((scale_bp / 1000.0) * 0.025))
+    max_phys_kb = max(min_phys_kb, _round_half_up((scale_bp / 1000.0) * 0.09))
 
     target_vars = 10.0 if tool == 'mutmap' else 30.0
     vars_per_kb = (n_vars / max(1.0, effective_genome_bp / 1000.0)) if n_vars > 0 else 0.0
@@ -362,9 +475,14 @@ def resolve_window_and_step(
         reason_w = 'classic default (--no-auto-params)'
     else:
         res_window = rec_window_kb
-        reason_w = 'auto from median chr {:.2f} Mb & {:.1f} variants/Mb'.format(
-            median_chr_bp / 1e6, vars_per_kb * 1000.0
-        )
+        if is_scaffold_level:
+            reason_w = 'auto from scaffold-level assembly ({:.1f} Mb total, N50 {:.2f} Mb) & {:.1f} variants/Mb'.format(
+                total_bp / 1e6, n50_bp / 1e6, vars_per_kb * 1000.0
+            )
+        else:
+            reason_w = 'auto from contig N50 {:.2f} Mb & {:.1f} variants/Mb'.format(
+                n50_bp / 1e6, vars_per_kb * 1000.0
+            )
 
     if win_is_auto and not step_is_auto and res_window < int(requested_step):
         res_window = int(requested_step)
@@ -384,7 +502,9 @@ def resolve_window_and_step(
     rec_meta = {
         'rec_window_kb': rec_window_kb,
         'rec_step_kb': rec_step_kb,
-        'median_chr_bp': int(round(median_chr_bp)),
+        'median_chr_bp': int(round(scale_bp)),
+        'contig_n50_bp': int(round(n50_bp)),
+        'assembly_level': 'scaffold-level' if is_scaffold_level else 'chromosome-scale',
         'variants_per_mb': round(vars_per_kb * 1000.0, 2),
     }
     return res_window, reason_w, res_step, reason_s, rec_meta

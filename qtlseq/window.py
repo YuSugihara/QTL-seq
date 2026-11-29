@@ -123,16 +123,36 @@ def write_outliers(out_dir, snp_df, win_df):
     )
 
 
-def detect_candidate_regions(out_dir, snp_df, win_df, window_kb, contig_lengths=None):
+def detect_candidate_regions(
+    out_dir, snp_df, win_df, window_kb, contig_lengths=None,
+    include_indel=False, min_window_variants=None,
+):
     """Merge contiguous p95-exceeding windows into candidate regions and write candidate_regions.tsv."""
     win_bp = max(1000, int(window_kb) * 1000)
     half_win = win_bp // 2
     regions = []
+    if snp_df is not None and not snp_df.empty and 'variant' in snp_df.columns and not include_indel:
+        used_snp_df = snp_df[snp_df['variant'] == 'snp']
+        if used_snp_df.empty:
+            used_snp_df = snp_df
+    else:
+        used_snp_df = snp_df
+
+    if min_window_variants is not None:
+        eff_min_vars = max(1, int(min_window_variants))
+    else:
+        eff_min_vars = 3 if (used_snp_df is not None and len(used_snp_df) >= 20) else 1
+
     snp_by_chr = dict(tuple(snp_df.groupby('CHROM', sort=False)))
+    pos_by_chr = (
+        {str(k): np.sort(g['POSI'].to_numpy(dtype=np.int64)) for k, g in used_snp_df.groupby('CHROM', sort=False)}
+        if (used_snp_df is not None and not used_snp_df.empty) else {}
+    )
     max_snp_pos = snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if not snp_df.empty else {}
 
     for chr_name, chr_win in win_df.groupby('CHROM', sort=False):
         chr_limit = (contig_lengths or {}).get(chr_name) or max_snp_pos.get(chr_name)
+        chr_pos_arr = pos_by_chr.get(str(chr_name))
         cur = None
         for _, row in chr_win.iterrows():
             val = float(row['mean_delta_SNPindex'])
@@ -145,8 +165,16 @@ def detect_candidate_regions(out_dir, snp_df, win_df, window_kb, contig_lengths=
             w_end = max(w_start, pos + half_win)
             if chr_limit is not None and int(chr_limit) >= w_start:
                 w_end = min(w_end, int(chr_limit))
+            if chr_pos_arr is not None and len(chr_pos_arr) > 0:
+                n_in_win = int(
+                    np.searchsorted(chr_pos_arr, w_end, side='right')
+                    - np.searchsorted(chr_pos_arr, w_start - 1, side='right')
+                )
+            else:
+                n_in_win = 0
             abs_val = abs(val)
-            if abs_val >= abs(p95):
+            passes_sig = (n_in_win >= eff_min_vars) and (abs_val >= abs(p95))
+            if passes_sig:
                 is_p99 = abs_val >= abs(p99)
                 if cur is None or w_start > cur['END']:
                     if cur is not None:
