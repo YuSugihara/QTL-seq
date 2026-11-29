@@ -7,5 +7,5 @@ build/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-test/*_out*/
-test/out_*/
+example/*_out*/
+example/out_*/

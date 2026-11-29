@@ -49,10 +49,10 @@ qtlseq -r reference.fasta \
        -n1 20 -n2 20 -g genes.gff3 -t 8 -o results_qtlseq
 ```
 
-Open the auto-generated self-contained offline **`results_qtlseq/report.html`** directly in any browser (zero installation/internet required; pass `--no-html-report` to skip), or drop `results_qtlseq` onto **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**. To verify your installation quickly on the bundled lightweight multi-chromosome test dataset (`test/`):
+Open the auto-generated self-contained offline **`results_qtlseq/report.html`** directly in any browser (zero installation/internet required; pass `--no-html-report` to skip), or drop `results_qtlseq` onto **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**. To verify your installation quickly on the bundled lightweight multi-chromosome example dataset (`example/`):
 
 ```bash
-bash test/qtlseq.sh
+bash example/qtlseq.sh
 ```
 
 ---
