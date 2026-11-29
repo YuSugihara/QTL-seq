@@ -272,3 +272,8 @@ Every `qtlseq` / `qtlplot` run automatically creates a self-contained offline **
 You can also inspect any existing `OUT_DIR` (or `tables/` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly on the web with zero server uploads via GitHub Pages or the standalone viewer repository:
 - GitHub Pages web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
 - Source & local CLI (`snpindex-viewer OUT_DIR`): **[YuSugihara/SNPindexViewer](https://github.com/YuSugihara/SNPindexViewer)**
+
+---
+
+## Development Note
+Portions of the v3 rewrite and interactive viewer were developed with AI-assisted coding tools. All statistical methods, unit tests, and benchmark validations on published rice WGS datasets were reviewed and verified by the author.
