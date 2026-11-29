@@ -25,7 +25,7 @@ from qtlseq.autoparams import (
 from qtlseq.calling import build_chunks, read_contigs
 from qtlseq.cli import build_qtlplot_parser, build_qtlseq_parser, validate_qtlplot_args, validate_qtlseq_args
 from qtlseq.exec import run_pipeline
-from qtlseq.index import VariantFilter, compute_snp_index, natural_chrom_key, simulate_fn_pair
+from qtlseq.index import VariantFilter, compute_snp_index, exact_fn_pair, natural_chrom_key, simulate_fn_pair
 from qtlseq.pipeline import (
     PipelineConfig,
     PlotConfig,
@@ -428,8 +428,8 @@ class TestQTLseqV3(unittest.TestCase):
             out_t2 = os.path.join(tmp, 't2')
             os.makedirs(out_t1)
             os.makedirs(out_t2)
-            compute_snp_index(v_multi, out_t1, n_rep=200, min_depth=8, min_snpindex=0.0, threads=1, seed=99)
-            compute_snp_index(v_multi, out_t2, n_rep=200, min_depth=8, min_snpindex=0.0, threads=2, seed=99)
+            compute_snp_index(v_multi, out_t1, n_rep=200, min_depth=8, min_snpindex=0.0, threads=1, seed=99, null_method='sim')
+            compute_snp_index(v_multi, out_t2, n_rep=200, min_depth=8, min_snpindex=0.0, threads=2, seed=99, null_method='sim')
             with open(os.path.join(out_t1, 'snp_index.tsv')) as a, open(os.path.join(out_t2, 'snp_index.tsv')) as b:
                 self.assertEqual(a.read(), b.read())
 
@@ -987,6 +987,75 @@ class TestQTLseqV3(unittest.TestCase):
             self.assertFalse(cfg_no.html_report)
             run_plot_pipeline(cfg_no)
             self.assertFalse(os.path.exists(os.path.join(out_no, 'report.html')))
+
+    def test_exact_pmf_null_method_and_cli_selection(self):
+        rng = np.random.default_rng(2468)
+        for d1, d2, n1, n2, filial, min_si, pop in (
+            (15, 25, 20, 20, 2, 0.3, 'Fn'),
+            (30, 40, 15, 25, 6, 0.3, 'Fn'),
+            (20, 35, 20, 20, 2, 0.0, 'BC'),
+            (25, 30, 20, 30, 3, 0.0, 'BC'),
+        ):
+            ex99, ex95 = exact_fn_pair(d1, d2, n1, n2, filial, min_si, pop=pop)
+            s99, s95 = simulate_fn_pair(rng, d1, d2, n1, n2, filial, 10000, min_si, pop=pop)
+            self.assertGreaterEqual(ex99, ex95)
+            self.assertAlmostEqual(ex99, s99, delta=0.05)
+            self.assertAlmostEqual(ex95, s95, delta=0.05)
+
+        # Large N_bulk binary exponentiation convolution & extreme BC filial underflow safety
+        ex_large = exact_fn_pair(30, 30, 200, 200, 6, 0.3, pop='Fn')
+        self.assertGreaterEqual(ex_large[0], ex_large[1])
+        ex_bc_extreme = exact_fn_pair(20, 20, 20, 20, 2000, 0.0, pop='BC')
+        self.assertEqual(ex_bc_extreme, (0.0, 0.0))
+
+        # Deterministic & zero-mass check
+        self.assertEqual(exact_fn_pair(25, 25, 20, 20, 2, 0.3), exact_fn_pair(25, 25, 20, 20, 2, 0.3))
+        with self.assertRaises(ValueError):
+            exact_fn_pair(10, 10, 20, 20, 2, 1.1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ref_fa = os.path.join(tmpdir, 'ref.fa')
+            vcf_path = os.path.join(tmpdir, 'in.vcf')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\n' + 'ACGT' * 300 + '\n')
+            with open(vcf_path, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1200>\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tp\tb1\tb2\n')
+                fh.write('chr1\t100\t.\tA\tG\t50\t.\tMQ=60\tGT:AD\t0/0:25,0\t0/1:20,5\t1/1:5,20\n')
+                fh.write('chr1\t200\t.\tC\tT\t50\t.\tMQ=60\tGT:AD\t0/0:25,0\t0/0:22,3\t1/1:2,23\n')
+
+            with self.assertRaises(ValueError):
+                compute_snp_index(vcf_path, os.path.join(tmpdir, 'bad'), null_method='invalid')
+
+            qs_args = build_qtlseq_parser().parse_args([
+                '-r', ref_fa, '-p', vcf_path, '-b1', vcf_path, '-b2', vcf_path,
+                '-n1', '20', '-n2', '20', '-o', os.path.join(tmpdir, 'q_default'),
+            ])
+            self.assertEqual(qs_args.null_method, 'exact')
+
+            out_exact = os.path.join(tmpdir, 'out_exact')
+            qp_args = build_qtlplot_parser().parse_args([
+                '-v', vcf_path, '-o', out_exact, '-n1', '20', '-n2', '20', '--no-html-report',
+            ])
+            cfg_exact = validate_qtlplot_args(qp_args)
+            self.assertEqual(cfg_exact.null_method, 'exact')
+            summary_exact = run_plot_pipeline(cfg_exact)
+            self.assertEqual(summary_exact['parameters']['null_method'], 'exact')
+            self.assertEqual(summary_exact['parameters_resolved']['null_method'], 'exact')
+            self.assertIn('--null-method exact', summary_exact['reproducible_command'])
+            self.assertNotIn('-N ', summary_exact['reproducible_command'])
+
+            out_sim = os.path.join(tmpdir, 'out_sim')
+            qp_sim = build_qtlplot_parser().parse_args([
+                '-v', vcf_path, '-o', out_sim, '-n1', '20', '-n2', '20',
+                '--null-method', 'sim', '-N', '200', '--seed', '99', '--no-html-report',
+            ])
+            cfg_sim = validate_qtlplot_args(qp_sim)
+            self.assertEqual(cfg_sim.null_method, 'sim')
+            summary_sim = run_plot_pipeline(cfg_sim)
+            self.assertEqual(summary_sim['parameters']['null_method'], 'sim')
+            self.assertEqual(summary_sim['parameters_resolved']['null_method'], 'sim')
+            self.assertIn('--null-method sim -N 200 --seed 99', summary_sim['reproducible_command'])
 
 
 if __name__ == '__main__':

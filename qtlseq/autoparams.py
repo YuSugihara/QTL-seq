@@ -558,6 +558,7 @@ def build_reproducible_command(cfg, resolved_params):
         parts.extend(['-e', shlex.quote(str(cfg.snpEff))])
     if getattr(cfg, 'has_parent2', False):
         parts.append('--has-parent2')
+    null_method = str(getattr(cfg, 'null_method', 'exact') or 'exact').strip().lower()
     parts.extend([
         '-n1', str(cfg.n_bulk1),
         '-n2', str(cfg.n_bulk2),
@@ -570,9 +571,13 @@ def build_reproducible_command(cfg, resolved_params):
         '--min-contig-len', str(resolved_params['min_contig_len']),
         '-m', str(cfg.min_snpindex),
         '-S', str(cfg.strand_bias),
-        '-N', str(cfg.n_rep),
-        '--seed', str(resolved_params['seed']),
+        '--null-method', null_method,
     ])
+    if null_method == 'sim':
+        parts.extend([
+            '-N', str(cfg.n_rep),
+            '--seed', str(resolved_params['seed']),
+        ])
     if getattr(cfg, 'indel', False):
         parts.append('--indel')
     return ' '.join(parts)

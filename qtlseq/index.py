@@ -1,6 +1,8 @@
-"""Biallelic variant filtering, null distribution simulation, and SNP-index computation."""
+"""Biallelic variant filtering, exact analytical PMF & null simulation, and SNP-index computation."""
 
+from functools import lru_cache
 import gzip
+import math
 from multiprocessing import Pool
 import os
 import re
@@ -218,6 +220,139 @@ class VariantFilter:
         return self.filter_strand_bias(record, adfr, parent2_adfr=parent2_adfr)
 
 
+VALID_NULL_METHODS = ('exact', 'sim')
+
+
+@lru_cache(maxsize=512)
+def _log_factorial_array(n):
+    return np.array([math.lgamma(i + 1) for i in range(n + 1)], dtype=np.float64)
+
+
+def _log_comb_vec(n):
+    k = np.arange(n + 1, dtype=np.int64)
+    lg = _log_factorial_array(n)
+    return lg[n] - lg[k] - lg[n - k]
+
+
+def _convolve_power(base, n):
+    """Exact n-fold self-convolution via binary exponentiation."""
+    res = np.array([1.0], dtype=np.float64)
+    cur = np.asarray(base, dtype=np.float64)
+    exp = int(n)
+    while exp > 0:
+        if exp & 1:
+            res = np.convolve(res, cur)
+            s = float(res.sum())
+            if s > 0.0:
+                res /= s
+        exp >>= 1
+        if exp > 0:
+            cur = np.convolve(cur, cur)
+            s = float(cur.sum())
+            if s > 0.0:
+                cur /= s
+    return res
+
+
+@lru_cache(maxsize=1024)
+def _stage1_allele_pmf(n_bulk, filial=2, pop='Fn'):
+    """Exact stage-1 bulk allele frequency grid and PMF for F2, Fn, or BCk."""
+    n_bulk = int(n_bulk)
+    filial = int(filial)
+    pop_norm = (pop or 'Fn').upper()
+    m = 2 * n_bulk
+    if pop_norm == 'BC':
+        k_bc = max(1, filial - 1)
+        p_het = 0.5 ** k_bc
+        if p_het <= 0.0:
+            return np.array([0.0], dtype=np.float64), np.array([1.0], dtype=np.float64)
+        k = np.arange(n_bulk + 1, dtype=np.int64)
+        lc = _log_comb_vec(n_bulk)
+        pk = np.exp(lc + k * math.log(p_het) + (n_bulk - k) * math.log(1.0 - p_het))
+        f = k / float(m)
+    elif filial == 2:
+        k = np.arange(m + 1, dtype=np.int64)
+        pk = np.exp(_log_comb_vec(m) - m * math.log(2.0))
+        f = k / float(m)
+    else:
+        p_het = 0.5 ** (filial - 1)
+        p_hom = 0.5 * (1.0 - p_het)
+        base = np.array([p_hom, p_het, p_hom], dtype=np.float64)
+        pk = _convolve_power(base, n_bulk)
+        k = np.arange(m + 1, dtype=np.int64)
+        f = k / float(m)
+    pk /= pk.sum()
+    return f, pk
+
+
+@lru_cache(maxsize=16384)
+def _exact_bulk_pmf(depth, n_bulk, filial=2, pop='Fn'):
+    """Exact Binomial-mixture read-count PMF over x=0..depth for a bulk."""
+    depth = int(depth)
+    f, pk = _stage1_allele_pmf(int(n_bulk), int(filial), str(pop or 'Fn').upper())
+    x = np.arange(depth + 1, dtype=np.int64)[:, None]
+    lc_d = _log_comb_vec(depth)[:, None]
+    out = np.zeros(depth + 1, dtype=np.float64)
+    if np.any(f == 0.0):
+        out[0] += float(pk[f == 0.0].sum())
+    if np.any(f == 1.0):
+        out[depth] += float(pk[f == 1.0].sum())
+    mid = (f > 0.0) & (f < 1.0)
+    if np.any(mid):
+        fm = f[mid][None, :]
+        pkm = pk[mid]
+        log_b = lc_d + x * np.log(fm) + (depth - x) * np.log(1.0 - fm)
+        out += np.exp(log_b) @ pkm
+    out /= out.sum()
+    return out
+
+
+def _weighted_quantile(values, probs, quantiles=(0.99, 0.95)):
+    """Compute discrete weighted quantiles from probability mass values."""
+    if len(values) == 0 or len(probs) == 0:
+        raise ValueError('Empty distribution for quantile computation.')
+    total = float(probs.sum())
+    if not math.isfinite(total) or total <= 0.0:
+        raise ValueError('Zero probability mass under filtering constraints.')
+    probs = probs / total
+    order = np.argsort(values, kind='mergesort')
+    v_sorted = values[order]
+    cdf = np.cumsum(probs[order])
+    res = []
+    for q in quantiles:
+        idx = min(int(np.searchsorted(cdf, q - 1e-12, side='left')), len(v_sorted) - 1)
+        res.append(float(v_sorted[idx]))
+    return tuple(res)
+
+
+def exact_fn_pair(depth1, depth2, n_bulk1, n_bulk2, filial, min_snpindex, pop='Fn'):
+    """Exact analytical QTL-seq Fn or BC null threshold (p99, p95) for |s2 - s1|."""
+    q1 = _exact_bulk_pmf(depth1, n_bulk1, filial=filial, pop=pop)
+    q2 = _exact_bulk_pmf(depth2, n_bulk2, filial=filial, pop=pop)
+    s1 = np.arange(int(depth1) + 1, dtype=np.float64) / float(depth1)
+    s2 = np.arange(int(depth2) + 1, dtype=np.float64) / float(depth2)
+    joint = np.outer(q1, q2)
+    mask = (s1[:, None] >= min_snpindex) | (s2[None, :] >= min_snpindex)
+    if not np.any(mask) or float(joint[mask].sum()) <= 0.0:
+        raise ValueError(
+            'Exact null distribution has zero probability mass for depth=({}, {}) '
+            'with --min-SNPindex {}. Please lower --min-SNPindex.'.format(depth1, depth2, min_snpindex)
+        )
+    diffs = np.abs(s2[None, :] - s1[:, None])[mask]
+    return _weighted_quantile(diffs, joint[mask], (0.99, 0.95))
+
+
+def _exact_all_depths(unique_pairs, n_bulk1, n_bulk2, filial, min_snpindex, pop='Fn'):
+    if not unique_pairs:
+        return {}
+    return {
+        (int(d1), int(d2)): exact_fn_pair(
+            int(d1), int(d2), n_bulk1, n_bulk2, filial, min_snpindex, pop=pop
+        )
+        for d1, d2 in unique_pairs
+    }
+
+
 def simulate_fn_pair(rng, depth1, depth2, n_bulk1, n_bulk2, filial, n_rep, min_snpindex, pop='Fn'):
     """Vectorized closed-form QTL-seq Fn or BC null simulation returning (p99, p95)."""
     p99_idx = min(max(int(0.99 * n_rep) - 1, 0), n_rep - 1)
@@ -431,8 +566,14 @@ def compute_snp_index(
     has_parent2=False,
     pop='Fn',
     seed=None,
+    null_method='exact',
 ):
-    """Filter VCF records, simulate null thresholds, write snp_index.tsv & filter_summary.tsv."""
+    """Filter VCF records, compute exact or simulated null thresholds, write snp_index.tsv & filter_summary.tsv."""
+    method = str(null_method or 'exact').strip().lower()
+    if method not in VALID_NULL_METHODS:
+        raise ValueError('Unsupported null_method "{}"; choose one of {}.'.format(
+            null_method, ', '.join(VALID_NULL_METHODS)
+        ))
     print(timestamp(), 'Calculating SNP-index.', flush=True)
     min_cols = 13 if has_parent2 else 12
     expected_samples = 4 if has_parent2 else 3
@@ -641,10 +782,21 @@ def compute_snp_index(
         return False, filter_stats
 
     try:
-        thresholds = _simulate_all_depths(
-            sorted(unique_pairs), n_bulk1, n_bulk2, filial, n_rep, min_snpindex,
-            threads, pop=pop, seed=seed,
-        )
+        if method == 'exact':
+            print(timestamp(), 'Computing exact analytical null thresholds (--null-method exact).', flush=True)
+            thresholds = _exact_all_depths(
+                sorted(unique_pairs), n_bulk1, n_bulk2, filial, min_snpindex, pop=pop
+            )
+        else:
+            print(
+                timestamp(),
+                'Simulating Monte Carlo null thresholds (--null-method sim, N_rep={}, seed={}).'.format(n_rep, seed),
+                flush=True,
+            )
+            thresholds = _simulate_all_depths(
+                sorted(unique_pairs), n_bulk1, n_bulk2, filial, n_rep, min_snpindex,
+                threads, pop=pop, seed=seed,
+            )
     except ValueError as exc:
         sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
         sys.exit(1)

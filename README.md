@@ -65,7 +65,7 @@ bash test/qtlseq.sh
 - **Two-parent & backcross support**: Enforce opposite homozygous parents with `-p2 / --parent2` and model backcross populations with `--pop BC`.
 - **Runtime QC & parameter diagnostics**: Automatically extracts FASTQ, BAM (`samtools stats/coverage/markdup`), VCF depth/MQ, and sliding-window metrics into `qc/qc_metrics.json` and `qc/qc_summary.tsv` with actionable parameter warnings.
 - **Genome-wide Manhattan plot**: Automatically writes `plots/delta_snp_index_manhattan.<fmt>` alongside per-chromosome plots (`plots/delta_snp_index.<fmt>`).
-- **Modular architecture & Python API**: Clean-slate implementation under `qtlseq/` (`cli`, `pipeline`, `exec`, `preprocess`, `align`, `calling`, `annotate`, `index`, `window`, `qc`, `plotting`) with vectorized null simulations, $O(N + W)$ smoothing, `--resume` state validation, `--seed` (thread-independent), `--chroms` / automatic DPI clamping, and `qtlseq.run_full_pipeline` / `qtlseq.run_plot_pipeline`.
+- **Modular architecture & Python API**: Clean-slate implementation under `qtlseq/` (`cli`, `pipeline`, `exec`, `preprocess`, `align`, `calling`, `annotate`, `index`, `window`, `qc`, `plotting`) with simulation-free exact PMF null thresholds (`--null-method exact`, default) and optional Monte Carlo simulation (`--null-method sim`), $O(N + W)$ smoothing, `--resume` state validation, `--seed` (thread-independent), `--chroms` / automatic DPI clamping, and `qtlseq.run_full_pipeline` / `qtlseq.run_plot_pipeline`.
 - **Clean role-based outputs & candidate tables**: Organizes results uniformly across both `qtlseq` and `qtlplot` (`plots/`, `candidates/`, `tables/`, `qc/`, `vcf/`, `summary.json`).
 
 See [CHANGELOG.md](CHANGELOG.md) for full details and v2 migration notes.
@@ -140,10 +140,11 @@ options:
   -s , --step           Sliding-window step size (kb) or "auto". [auto]
   -D , --max-depth      Maximum depth per sample or "auto". [auto]
   -d , --min-depth      Minimum depth per sample or "auto". [auto]
-  -N , --N-rep          Null simulation replicates. [5000]
+  --null-method         Null threshold method: "exact" (analytical PMF, default) or "sim" (Monte Carlo simulation). [exact]
+  -N , --N-rep          Monte Carlo replicates (used with --null-method sim). [5000]
   -m , --min-SNPindex   Minimum SNP-index cutoff [0, 1). [0.3 for Fn, 0.0 for BC]
   -S , --strand-bias    Strand bias cutoff (0 disables). [7]
-  --seed                Random seed for reproducible null simulations. [42]
+  --seed                Random seed for reproducible Monte Carlo simulations (--null-method sim). [42]
   --no-auto-params      Disable automatic parameter tuning; use classic fixed defaults (-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0).
   -T, --trim            Trim paired-end FASTQs using fastp (enabled by default for FASTQ inputs).
   --no-trim             Skip fastp read trimming for FASTQ inputs.

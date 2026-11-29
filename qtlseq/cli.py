@@ -168,14 +168,16 @@ def _add_shared_analysis_args(parser):
                         help='Maximum depth per sample or "auto". [auto]')
     parser.add_argument('-d', '--min-depth', default='auto', type=str, metavar='',
                         help='Minimum depth per sample or "auto". [auto]')
+    parser.add_argument('--null-method', choices=['exact', 'sim'], default='exact', type=str, metavar='',
+                        help='Null threshold method: "exact" (analytical PMF, default) or "sim" (Monte Carlo simulation). [exact]')
     parser.add_argument('-N', '--N-rep', default=5000, type=int, metavar='',
-                        help='Null simulation replicates. [5000]')
+                        help='Monte Carlo replicates (used with --null-method sim). [5000]')
     parser.add_argument('-m', '--min-SNPindex', default=None, type=float, metavar='',
                         help='Minimum SNP-index cutoff [0, 1). [0.3 for Fn, 0.0 for BC]')
     parser.add_argument('-S', '--strand-bias', default=7, type=int, metavar='',
                         help='Strand bias cutoff (0 disables). [7]')
     parser.add_argument('--seed', default=42, type=int, metavar='',
-                        help='Random seed for reproducible null simulations. [42]')
+                        help='Random seed for reproducible Monte Carlo simulations (--null-method sim). [42]')
     parser.add_argument('--no-auto-params', action='store_true', default=False,
                         help='Disable automatic parameter tuning; use classic fixed defaults (-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0).')
     parser.add_argument('-g', '--gff', default=None, type=str, metavar='',
@@ -345,6 +347,7 @@ def validate_qtlseq_args(args):
         igv=args.igv,
         indel=args.indel,
         seed=args.seed,
+        null_method=args.null_method,
         resume=args.resume,
         chroms=args.chroms,
         max_contigs=args.max_contigs,
@@ -400,6 +403,7 @@ def validate_qtlplot_args(args):
         has_parent2=args.has_parent2,
         pop=args.pop,
         seed=args.seed,
+        null_method=args.null_method,
         chroms=args.chroms,
         max_contigs=args.max_contigs,
         min_contig_len=args.min_contig_len,
