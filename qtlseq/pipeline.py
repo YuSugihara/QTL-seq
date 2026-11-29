@@ -80,6 +80,7 @@ class PlotConfig:
     trim: bool = False
     trim_params: str = None
     no_auto_params: bool = False
+    html_report: bool = True
 
     def __post_init__(self):
         if self.min_snpindex is None:
@@ -133,6 +134,7 @@ class PipelineConfig:
     min_contig_len: object = 'auto'
     dpi: int = 150
     no_auto_params: bool = False
+    html_report: bool = True
 
     def __post_init__(self):
         if self.min_snpindex is None:
@@ -615,6 +617,20 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         sys.stderr.write('{} Error: Plot generation failed: {}\n\n'.format(timestamp(), exc))
         sys.exit(1)
 
+    if cfg.html_report:
+        try:
+            from qtlseq._viewer.report import build_offline_html
+            report_path = build_offline_html(
+                out_dir=cfg.out,
+                output_html=os.path.join(cfg.out, 'report.html'),
+                gff_path=cfg.gff,
+                vcf_path=active_vcf,
+                contig_lengths=contig_lengths,
+            )
+            print(timestamp(), 'Interactive HTML report written to "{}".'.format(report_path), flush=True)
+        except Exception as exc:
+            sys.stderr.write('{} Warning: Failed to generate interactive report.html: {}\n'.format(timestamp(), exc))
+
     return summary
 
 
@@ -867,6 +883,7 @@ def run_full_pipeline(cfg: PipelineConfig):
         trim=effective_trim,
         trim_params=last_trim_info.get('trim_params', cfg.trim_params),
         no_auto_params=cfg.no_auto_params,
+        html_report=cfg.html_report,
     )
     upstream_qc = {
         'ref_len_bp': ref_len_bp,

@@ -26,8 +26,20 @@ qtlplot = "qtlseq.cli:main_qtlplot"
 Homepage = "https://github.com/YuSugihara/QTL-seq"
 Viewer = "https://yusugihara.github.io/SNPindexViewer/"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 include = ["qtlseq*"]
+
+[tool.setuptools.package-data]
+qtlseq = [
+    "_viewer/static/index.html",
+    "_viewer/static/favicon.svg",
+    "_viewer/static/css/*",
+    "_viewer/static/js/*",
+    "_viewer/static/vendor/*",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "qtlseq.__version__" }

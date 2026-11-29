@@ -49,7 +49,11 @@ qtlseq -r reference.fasta \
        -n1 20 -n2 20 -g genes.gff3 -t 8 -o results_qtlseq
 ```
 
-Explore `results_qtlseq` offline in your browser with **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)** (or run the local `snpindex-viewer` CLI).
+Open the auto-generated self-contained offline **`results_qtlseq/report.html`** directly in any browser (zero installation/internet required; pass `--no-html-report` to skip), or drop `results_qtlseq` onto **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**. To verify your installation quickly on the bundled lightweight multi-chromosome test dataset (`test/`):
+
+```bash
+bash test/qtlseq.sh
+```
 
 ---
 
@@ -252,6 +256,7 @@ Inside `OUT_DIR` (identical result structure for both `qtlseq` and `qtlplot`):
 ├── ref/                                # (qtlseq full pipeline) reference FASTA & indexes
 ├── fastq/                              # (qtlseq with FASTQ inputs) fastp-trimmed FASTQs
 ├── logs/                               # minibwa.log, samtools.log, bcftools.log, tabix.log, fastp.log
+├── report.html                         # Standalone offline interactive SNPindexViewer report (skip with --no-html-report)
 └── summary.json                        # Machine-readable parameters, QC & results
 ```
 

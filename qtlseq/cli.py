@@ -206,6 +206,8 @@ def _add_shared_analysis_args(parser):
                         help='Write IGV track files (.igv).')
     parser.add_argument('--indel', action='store_true', default=False,
                         help='Include INDELs in sliding windows and plots.')
+    parser.add_argument('--no-html-report', action='store_true', default=False,
+                        help='Skip generating standalone interactive OUT_DIR/report.html.')
 
 
 def build_qtlseq_parser():
@@ -349,6 +351,7 @@ def validate_qtlseq_args(args):
         min_contig_len=args.min_contig_len,
         dpi=args.dpi,
         no_auto_params=args.no_auto_params,
+        html_report=not args.no_html_report,
     )
 
 
@@ -402,6 +405,7 @@ def validate_qtlplot_args(args):
         min_contig_len=args.min_contig_len,
         dpi=args.dpi,
         no_auto_params=args.no_auto_params,
+        html_report=not args.no_html_report,
     )
 
 

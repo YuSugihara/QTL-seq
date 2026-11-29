@@ -942,6 +942,52 @@ class TestQTLseqV3(unittest.TestCase):
             self.assertFalse(bm_fail['stats_ok'])
             self.assertIsNone(bm_fail['mapped_rate'])
 
+    def test_auto_html_report_and_no_html_report_flag(self):
+        import base64
+        import gzip
+        import json
+        import re
+        from qtlseq.cli import build_qtlplot_parser, validate_qtlplot_args
+        from qtlseq.pipeline import PlotConfig, run_plot_pipeline
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ref_fa = os.path.join(tmpdir, 'ref.fa')
+            gff_path = os.path.join(tmpdir, 'genes.gff3')
+            vcf_path = os.path.join(tmpdir, 'in.vcf')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\n' + 'ATG' * 400 + '\n')
+            with open(gff_path, 'w') as fh:
+                fh.write('##gff-version 3\n')
+                fh.write('chr1\ttest\tgene\t1\t90\t.\t+\t.\tID=G1;Name=TestGene1\n')
+                fh.write('chr1\ttest\tmRNA\t1\t90\t.\t+\t.\tID=G1.1;Parent=G1\n')
+                fh.write('chr1\ttest\tCDS\t1\t90\t.\t+\t0\tID=G1.1.cds;Parent=G1.1\n')
+            with open(vcf_path, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1200>\n')
+                fh.write('##FORMAT=<ID=GT,Number=1,Type=String,Description="GT">\n')
+                fh.write('##FORMAT=<ID=AD,Number=R,Type=Integer,Description="AD">\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tparent\tbulk1\tbulk2\n')
+                fh.write('chr1\t1\t.\tA\tG\t99\t.\t.\tGT:AD\t0/0:20,0\t0/0:20,0\t1/1:0,20\n')
+                fh.write('chr1\t300\t.\tA\tG\t99\t.\t.\tGT:AD\t0/0:20,0\t0/1:10,10\t0/1:10,10\n')
+
+            out_yes = os.path.join(tmpdir, 'out_yes')
+            run_plot_pipeline(PlotConfig(vcf=vcf_path, out=out_yes, ref=ref_fa, gff=gff_path, n_rep=200, min_depth=4))
+            rep_path = os.path.join(out_yes, 'report.html')
+            self.assertTrue(os.path.isfile(rep_path))
+            with open(rep_path, 'r', encoding='utf-8') as fh:
+                html = fh.read()
+            m = re.search(r'<script id="snpindex-embedded-data"[^>]*>([^<]+)</script>', html)
+            self.assertIsNotNone(m)
+            payload = json.loads(gzip.decompress(base64.b64decode(m.group(1))).decode('utf-8'))
+            self.assertEqual(payload['dataset']['genesCompact'][0][0], 'chr1')
+            self.assertEqual(payload['dataset']['genesCompact'][0][1][0][1], 'TestGene1')
+
+            out_no = os.path.join(tmpdir, 'out_no')
+            args = build_qtlplot_parser().parse_args(['-v', vcf_path, '-o', out_no, '-n1', '20', '-n2', '20', '--no-html-report', '-N', '200', '-d', '4'])
+            cfg_no = validate_qtlplot_args(args)
+            self.assertFalse(cfg_no.html_report)
+            run_plot_pipeline(cfg_no)
+            self.assertFalse(os.path.exists(os.path.join(out_no, 'report.html')))
+
 
 if __name__ == '__main__':
     unittest.main()

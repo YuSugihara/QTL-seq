@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'">
+  <title>SNPindexViewer — MutMap &amp; QTL-seq Genomics Workbench</title>
+  <meta name="description" content="Editorial split-pane genomics workbench and local CLI viewer for MutMap, MutMap+, and QTL-seq: Okabe-Ito SNP-index / delta-SNP-index plots, aligned GFF3 gene/exon track, ranked causal candidates, and QC provenance.">
+  <meta name="theme-color" content="#181d24">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-cluster">
+        <a class="brand-link" href="." aria-label="SNPindexViewer home">
+          <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="#181D24"/>
+            <line x1="4.5" y1="16" x2="27.5" y2="16" stroke="#475569" stroke-width="1.2" stroke-dasharray="2 2"/>
+            <path d="M6.8 16 C8.4 11.5, 9.6 6.8, 11.8 6.8 C14 6.8, 15 11.5, 16.5 16 Z" fill="rgba(213,94,0,0.34)"/>
+            <path d="M16.4 16 C18 20.5, 19.3 25.2, 21.8 25.2 C24.2 25.2, 25.4 20.5, 27 16 Z" fill="rgba(86,180,233,0.32)"/>
+            <path d="M4.5 16 C7 16, 8.8 6.8, 11.8 6.8 C14.6 6.8, 15.6 16, 17 16" fill="none" stroke="#D55E00" stroke-width="2.6" stroke-linecap="round"/>
+            <path d="M15.8 16 C17.6 16, 19.2 25.2, 21.8 25.2 C24.6 25.2, 25.8 16, 27.5 16" fill="none" stroke="#56B4E9" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="11.8" cy="6.8" r="2" fill="#D55E00" stroke="#FFFFFF" stroke-width="0.9"/>
+            <circle cx="21.8" cy="25.2" r="2" fill="#56B4E9" stroke="#FFFFFF" stroke-width="0.9"/>
+          </svg>
+          <span class="brand-text"><strong>SNPindex</strong><span class="brand-accent">Viewer</span></span>
+        </a>
+        <span class="header-dataset-pill" id="header-dataset-pill" hidden></span>
+      </div>
+
+      <div class="topbar-center" id="topbar-center" hidden>
+        <div class="segmented" id="main-view-seg">
+          <button type="button" class="seg-btn is-active" data-view="explorer">Workbench</button>
+          <button type="button" class="seg-btn" data-view="qc">QC &amp; Provenance<span class="status-dot" id="qc-status-dot" hidden></span></button>
+        </div>
+      </div>
+
+      <nav class="topbar-actions" aria-label="Actions">
+        <button type="button" class="btn btn-subtle btn-sm" id="btn-load-other" hidden>Open</button>
+        <button type="button" class="btn btn-subtle btn-sm" id="btn-load-gff" hidden title="Load .gff3 / .gff3.gz / .gtf">GFF3</button>
+        <details class="export-menu" id="export-menu-top" hidden>
+          <summary class="btn btn-primary btn-sm">Export ▾</summary>
+          <div class="export-menu-list">
+            <button type="button" id="exp-chr-png">Chromosome PNG (2×)</button>
+            <button type="button" id="exp-chr-svg">Chromosome SVG</button>
+            <button type="button" id="exp-overview-png">Genome Minimap PNG (2×)</button>
+            <button type="button" id="exp-overview-svg">Genome Minimap SVG</button>
+            <div class="export-menu-sep"></div>
+            <button type="button" id="exp-variants-csv">Filtered Candidates CSV</button>
+            <button type="button" id="exp-variants-tsv">Filtered Candidates TSV</button>
+            <button type="button" id="exp-window-tsv">Sliding Window TSV</button>
+            <button type="button" id="exp-intervals-tsv">Candidate Regions TSV</button>
+            <button type="button" id="exp-igv-snp">IGV snp_index.igv</button>
+            <button type="button" id="exp-igv-win">IGV sliding_window.igv</button>
+            <div class="export-menu-sep"></div>
+            <button type="button" id="btn-export-html">Offline Self-Contained HTML</button>
+          </div>
+        </details>
+        <button type="button" class="btn-icon" id="btn-toggle-theme" title="Toggle light / dark theme" aria-label="Toggle theme">
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <button type="button" class="nav-link-btn" id="btn-toggle-about">About</button>
+        <a class="nav-link" href="https://github.com/YuSugihara/SNPindexViewer" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="modal-backdrop" id="about-modal" hidden role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="about-modal-title">About SNPindexViewer</h2>
+        <button type="button" class="btn btn-subtle btn-xs" id="btn-close-about">Close</button>
+      </div>
+      <div class="modal-body">
+        <p>
+          <strong>SNPindexViewer</strong> is a unified split-pane genomics workbench for <strong>MutMap</strong>, <strong>MutMap+</strong>, and <strong>QTL-seq</strong> (v3.0 &amp; v2.x). Every file stays locally in your browser or on your local machine via <code>snpindex-viewer</code>.
+        </p>
+        <dl class="glossary-list">
+          <dt>Okabe-Ito Visual Language</dt>
+          <dd>Uses vermilion (<code>#D55E00</code>) for sliding-window means and <code>&gt;p95</code> peak fills, emerald dashed (<code>#009E73</code>) for <code>p95</code>, blue (<code>#0072B2</code>) for <code>p99</code>, and plum <code>×</code> (<code>#7B2C6F</code>) for <code>HIGH</code>-impact causal variants.</dd>
+          <dt>Split-Pane Candidate Navigation</dt>
+          <dd>Click any peak interval or ranked variant row on the right dock to immediately zoom the left plot and pixel-aligned GFF3 exon track.</dd>
+          <dt>Local Python CLI</dt>
+          <dd>Run <code>snpindex-viewer OUT_DIR</code> to auto-open any pipeline run and lazily stream full-genome GFF3 annotations with zero upload.</dd>
+        </dl>
+        <p class="about-citation">
+          <strong>Citations:</strong> Sugihara et al. (2022) <em>PeerJ</em> 10:e13170 · Abe et al. (2012) <em>Nat. Biotechnol.</em> 30:174–179 · Takagi et al. (2013) <em>Plant J.</em> 74:174–183.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Asymmetric Editorial Landing Screen -->
+  <section class="landing-wrap" id="loader-panel" aria-label="Load MutMap or QTL-seq output">
+    <div class="landing-grid">
+      <div class="editorial-panel">
+        <div>
+          <div class="eyebrow-row">
+            <span class="eyebrow">MutMap · MutMap+ · QTL-seq</span>
+            <span class="privacy-tag">100% Local · Zero Server Uploads</span>
+          </div>
+          <h1>Explore Causal Loci &amp; SNP-index Profiles</h1>
+          <p class="hero-lead">
+            Drop an entire v3 or v2 pipeline directory to inspect Okabe-Ito genome plots, pixel-aligned GFF3 exon models, ranked causal variants, and QC provenance in a unified split-pane workbench.
+          </p>
+
+          <div class="dropzone" id="dropzone">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--signal)">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <h2>Drop output folder, <code>.zip</code> archive, or TSV / JSON / GFF3 files</h2>
+            <p class="dropzone-sub">
+              Accepts <code>OUT_DIR/</code> containing <code>summary.json</code>, <code>tables/snp_index.tsv</code>, <code>candidates/</code>, <code>qc/</code>, and optional <code>.gff3/.gff3.gz/.gtf</code>.
+            </p>
+            <div class="loader-actions">
+              <button type="button" class="btn btn-primary" id="btn-pick-dir">Select Output Folder</button>
+              <button type="button" class="btn btn-subtle" id="btn-pick-files">Select Files</button>
+              <button type="button" class="btn btn-subtle" id="btn-pick-zip">Select .zip</button>
+            </div>
+            <input type="file" id="input-files" multiple hidden>
+            <input type="file" id="input-dir" webkitdirectory directory multiple hidden>
+            <input type="file" id="input-zip" accept=".zip" hidden>
+            <input type="file" id="input-gff" accept=".gff,.gff3,.gtf,.gz" hidden>
+            <div class="loader-status" id="loader-status" hidden></div>
+          </div>
+        </div>
+
+        <div class="cli-snippet">
+          <span>Working locally with large GFF3 annotations?</span>
+          <code>snpindex-viewer ./results_mutmap</code>
+        </div>
+      </div>
+
+      <aside class="specimens-panel">
+        <h3>Bundled Rice Reference Benchmarks (v3.0.0)</h3>
+        <button type="button" class="demo-card" id="btn-demo-mutmap">
+          <div class="demo-card-top">
+            <span class="demo-tag">MutMap · Hit1917-pl1</span>
+            <span class="demo-arrow">Open →</span>
+          </div>
+          <strong>Chr 10 Pale-Green Mutant (<em>CAO</em>, p.Leu253Phe)</strong>
+          <svg class="demo-thumb" viewBox="0 0 240 34" aria-hidden="true">
+            <line x1="0" y1="21" x2="240" y2="21" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2"/>
+            <line x1="0" y1="9" x2="240" y2="9" stroke="#009E73" stroke-width="1" stroke-dasharray="3 2"/>
+            <path d="M2 22 Q60 20 120 22 T185 20 Q204 20 212 5 Q220 20 238 22" fill="none" stroke="#D55E00" stroke-width="2"/>
+          </svg>
+          <span class="demo-meta">12 chromosomes + 5 contigs · 2,582 variants · 854 Chr 10 GFF3 genes</span>
+        </button>
+
+        <button type="button" class="demo-card" id="btn-demo-qtlseq">
+          <div class="demo-card-top">
+            <span class="demo-tag">QTL-seq · Nortai × Hitomebore RIL</span>
+            <span class="demo-arrow">Open →</span>
+          </div>
+          <strong>Chr 6 Rice Blast Resistance QTL (<em>ΔSNP-index</em>)</strong>
+          <svg class="demo-thumb" viewBox="0 0 240 34" aria-hidden="true">
+            <line x1="0" y1="17" x2="240" y2="17" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2"/>
+            <line x1="0" y1="28" x2="240" y2="28" stroke="#009E73" stroke-width="1" stroke-dasharray="3 2"/>
+            <path d="M2 17 Q50 15 90 17 Q108 17 118 31 Q128 17 150 17 T238 17" fill="none" stroke="#D55E00" stroke-width="2"/>
+          </svg>
+          <span class="demo-meta">12 chromosomes + 10 contigs · 12.2k stratified variants · 683 Chr 6 GFF3 genes</span>
+        </button>
+      </aside>
+    </div>
+  </section>
+
+  <!-- Active Workbench -->
+  <main class="workspace-root" id="workspace" hidden>
+    <div id="view-explorer" class="workbench-shell">
+      <!-- Top Genome Minimap -->
+      <section class="minimap-strip" aria-label="Genome Minimap">
+        <div class="minimap-header">
+          <div class="minimap-left">
+            <span class="minimap-title">Genome Minimap</span>
+            <div class="chr-pills" id="chr-pills"></div>
+          </div>
+          <span class="mobile-scroll-hint">← Swipe horizontally →</span>
+          <span class="small-note muted mono" id="overview-summary-badge"></span>
+        </div>
+        <div class="minimap-scroll">
+          <canvas id="overview-canvas" class="overview-canvas"></canvas>
+        </div>
+      </section>
+
+      <!-- Main Split: Plot+Gene (Left) | Candidates/Inspector/Tune Dock (Right) -->
+      <div class="split-body">
+        <section class="plot-pane" aria-label="Chromosome and Gene Track">
+          <div class="locus-toolbar">
+            <div class="pane-controls">
+              <strong id="chr-explorer-title" style="font-size:12.5px">Chromosome</strong>
+              <select id="chr-select" class="select-compact" aria-label="Chromosome selector"></select>
+              <div id="metric-ctrl-group" class="track-toggle-group" hidden aria-label="QTL-seq tracks">
+                <button type="button" class="track-pill is-active" data-track="bulk1" aria-pressed="true" title="Toggle Bulk 1 SNP-index track"><span class="track-dot" style="background:#56B4E9"></span>Bulk 1</button>
+                <button type="button" class="track-pill is-active" data-track="bulk2" aria-pressed="true" title="Toggle Bulk 2 SNP-index track"><span class="track-dot" style="background:#E69F00"></span>Bulk 2</button>
+                <button type="button" class="track-pill is-active" data-track="delta" aria-pressed="true" title="Toggle ΔSNP-index track"><span class="track-dot" style="background:#D55E00"></span>ΔSNP-index</button>
+              </div>
+              <span class="mono-badge" id="zoom-range-badge">Full chromosome</span>
+            </div>
+            <div class="pane-controls">
+              <div class="zoom-group">
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-pan-left" title="Pan left">◀</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-pan-right" title="Pan right">▶</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-zoom-in" title="Zoom in">Zoom +</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-zoom-out" title="Zoom out">Zoom −</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-zoom-reset" title="Fit chromosome">Fit</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="locus-scroll-frame">
+            <div class="locus-scroll-inner">
+              <div class="chr-canvas-wrap" id="chr-canvas-wrap">
+                <canvas id="chr-canvas" class="chr-canvas"></canvas>
+              </div>
+
+              <div class="plot-legend" id="chr-legend"></div>
+
+              <div class="gene-track-section">
+                <div class="gene-track-header">
+                  <span><strong>GFF3 Gene Track</strong> <span class="muted" id="gene-track-status"></span></span>
+                  <button type="button" class="btn btn-subtle btn-xs" id="btn-inline-gff">Load GFF3/GTF</button>
+                </div>
+                <canvas id="gene-canvas" class="gene-canvas"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside class="dock-pane" aria-label="Analysis Sidebar">
+          <div class="dock-tabs" id="dock-tabs">
+            <button type="button" class="dock-tab-btn is-active" data-dock="candidates">Candidates <span class="count-pill" id="badge-n-cands">0</span></button>
+            <button type="button" class="dock-tab-btn" data-dock="inspector">Inspector</button>
+            <button type="button" class="dock-tab-btn" data-dock="tune">Tune <span class="status-dot is-warn" id="tune-modified-dot" hidden></span></button>
+          </div>
+
+          <!-- Dock Tab 1: Candidates -->
+          <div class="dock-body" id="dock-candidates">
+            <div class="dock-filter-bar">
+              <div class="dock-search-row">
+                <input type="search" id="var-search" class="input-compact" placeholder="Search gene, pos, effect, HGVS...">
+                <select id="select-sort" class="select-compact" aria-label="Sort variants">
+                  <option value="impact">Sort: Impact</option>
+                  <option value="value">Sort: |Index|</option>
+                  <option value="pos">Sort: Position</option>
+                  <option value="depth">Sort: Depth</option>
+                </select>
+              </div>
+              <div class="dock-filter-row">
+                <div class="segmented" id="var-sig-seg">
+                  <button type="button" class="seg-btn is-active" data-sig="p99">≥ p99</button>
+                  <button type="button" class="seg-btn" data-sig="p95">≥ p95</button>
+                  <button type="button" class="seg-btn" data-sig="all">All</button>
+                </div>
+                <select id="select-impact" class="select-compact" aria-label="Impact filter">
+                  <option value="ALL">All impacts</option>
+                  <option value="HIGH_MOD">HIGH + MOD</option>
+                  <option value="HIGH">HIGH only</option>
+                  <option value="MODERATE">MODERATE</option>
+                </select>
+                <select id="select-vartype" class="select-compact" aria-label="Type filter">
+                  <option value="ALL">All</option>
+                  <option value="snp">SNPs</option>
+                  <option value="indel">INDELs</option>
+                </select>
+                <label class="pill-toggle">
+                  <input type="checkbox" id="chk-sync-zoom">
+                  <span>In view</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="dock-scroll">
+              <div class="dock-section-title">
+                <span>Detected Peaks</span>
+                <span class="mono" id="badge-n-intervals">0</span>
+              </div>
+              <div class="peaks-list" id="peaks-list"></div>
+
+              <div class="dock-section-title">
+                <span>Candidate Variants</span>
+                <span class="mono" id="var-count-label">0</span>
+              </div>
+              <div class="cand-list" id="candidates-list"></div>
+            </div>
+
+            <div class="dock-footer">
+              <span id="page-info">Page 1</span>
+              <div class="pane-controls">
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-dl-csv" title="Export CSV">CSV</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-dl-tsv" title="Export TSV">TSV</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-prev-page">◀</button>
+                <button type="button" class="btn btn-subtle btn-xs" id="btn-next-page">▶</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dock Tab 2: Inspector -->
+          <div class="dock-body" id="dock-inspector" hidden>
+            <div class="dock-scroll">
+              <div class="dock-section-title"><span>Selected Variant</span></div>
+              <div class="insp-card" id="variant-inspector">
+                <p class="muted small-note">Click any variant point on the plot or any row in <strong>Candidates</strong> to inspect its full alleles, depth, significance, and annotation.</p>
+              </div>
+
+              <div class="dock-section-title"><span>Selected Gene (GFF3)</span></div>
+              <div class="insp-card" id="gene-inspector">
+                <p class="muted small-note">Zoom below 8 Mb and click any gene track rectangle to inspect gene coordinates and overlapping candidate mutations.</p>
+              </div>
+
+              <div id="gene-variants-wrap" hidden>
+                <div class="dock-section-title"><span>Variants Inside Selected Gene</span></div>
+                <div class="cand-list" id="gene-variants-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dock Tab 3: Live Tune -->
+          <div class="dock-body" id="dock-tune" hidden>
+            <div class="dock-scroll">
+              <div class="dock-section-title"><span>Live Sliding-Window Recalculation</span></div>
+              <div class="tune-card">
+                <div class="tune-field">
+                  <div class="tune-field-row">
+                    <label for="slider-window">Window Size (kb)</label>
+                    <strong class="mono" id="val-window">1000</strong>
+                  </div>
+                  <input type="range" id="slider-window" min="20" max="5000" step="20" value="1000">
+                </div>
+
+                <div class="tune-field">
+                  <div class="tune-field-row">
+                    <label for="slider-step">Step Size (kb)</label>
+                    <strong class="mono" id="val-step">50</strong>
+                  </div>
+                  <input type="range" id="slider-step" min="5" max="1000" step="5" value="50">
+                </div>
+
+                <div class="tune-dp-grid">
+                  <div class="tune-field">
+                    <label for="input-min-dp" style="font-size:11.5px;font-weight:600">Min Depth</label>
+                    <input type="number" id="input-min-dp" class="input-compact input-num" min="1" value="4">
+                  </div>
+                  <div class="tune-field">
+                    <label for="input-max-dp" style="font-size:11.5px;font-weight:600">Max Depth</label>
+                    <input type="number" id="input-max-dp" class="input-compact input-num" min="1" value="50">
+                  </div>
+                </div>
+
+                <label class="pill-toggle">
+                  <input type="checkbox" id="chk-indels">
+                  <span>Include INDELs in sliding-window mean</span>
+                </label>
+
+                <button type="button" class="btn btn-subtle btn-sm" id="btn-reset-controls" style="justify-content:center">Reset to Pipeline Defaults</button>
+              </div>
+              <p class="small-note muted" id="tune-summary-note" style="margin-top:10px"></p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <div class="qc-scroll-wrap" id="qc-scroll-wrap" hidden>
+      <div id="view-qc" class="qc-panel"></div>
+    </div>
+  </main>
+
+  <div class="canvas-tooltip" id="canvas-tooltip" hidden></div>
+  <div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+
+  <script data-viewer-bundle="1" src="vendor/fflate.min.js"></script>
+  <script data-viewer-bundle="1" src="js/parser.js"></script>
+  <script data-viewer-bundle="1" src="js/analysis.js"></script>
+  <script data-viewer-bundle="1" src="js/genome_view.js"></script>
+  <script data-viewer-bundle="1" src="js/gene_track.js"></script>
+  <script data-viewer-bundle="1" src="js/table_view.js"></script>
+  <script data-viewer-bundle="1" src="js/qc_view.js"></script>
+  <script data-viewer-bundle="1" src="js/exporter.js"></script>
+  <script data-viewer-bundle="1" src="js/app.js"></script>
+</body>
+</html>
