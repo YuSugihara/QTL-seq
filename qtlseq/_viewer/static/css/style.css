@@ -943,6 +943,113 @@ code, .mono { font-family: var(--font-mono); }
 .qc-bar-item { display: inline-flex; align-items: center; gap: 5px; }
 .qc-empty-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 20px; }
 
+/* Depth Histogram & Pre-filter Sample Range Charts */
+.tune-depth-viz {
+  border-top: 1px solid var(--grid-line);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.depth-viz-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.depth-viz-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.depth-viz-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.depth-leg-item { display: inline-flex; align-items: center; gap: 4px; }
+.depth-dash-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 0;
+  border-top: 1.5px dashed var(--signal);
+}
+.depth-hist-svg,
+.depth-range-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.depth-viz-meta {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+.depth-viz-meta.is-warn {
+  color: var(--signal);
+  font-weight: 700;
+}
+.depth-viz-sub {
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.qc-depth-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  padding: 12px 14px;
+}
+.qc-depth-grid.is-single { grid-template-columns: 1fr; }
+@media (max-width: 860px) {
+  .qc-depth-grid { grid-template-columns: 1fr; }
+}
+.qc-depth-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Inline SVG Theme Classes */
+.svg-excl-zone { fill: var(--ink-faint); fill-opacity: 0.09; }
+.svg-allow-band { fill: var(--p95); fill-opacity: 0.08; }
+.svg-grid-line { stroke: var(--grid-line); stroke-width: 1; }
+.svg-row-guide { stroke: var(--grid-line); stroke-width: 1; }
+.svg-axis-line { stroke: var(--border-strong); stroke-width: 1; }
+.svg-pipe-line { stroke: var(--p95); stroke-width: 1.2; stroke-dasharray: 2 2; opacity: 0.7; }
+.svg-axis-text {
+  fill: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.svg-thresh-text {
+  fill: var(--signal);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+.svg-pipe-thresh-text {
+  fill: var(--p95);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+.svg-sample-label {
+  fill: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.svg-sample-readout {
+  fill: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 /* Tooltip, Modal, Toast */
 .canvas-tooltip {
   position: fixed;

@@ -290,7 +290,8 @@
     renderChrPills();
     renderPlotsOnly();
     renderTablesOnly();
-    QcView.renderQcPanel($("view-qc"), dataset, analysis, (msg) => showToast(msg));
+    QcView.renderTuneDepthWidget($("tune-depth-viz"), dataset, state);
+    QcView.renderQcPanel($("view-qc"), dataset, analysis, state, (msg) => showToast(msg));
   }
 
   function populateRunUI(ds, uiOverrides) {
@@ -796,6 +797,17 @@
       $("val-step").textContent = String(state.stepKb);
       recomputeAndRender();
     });
+    const previewTuneDepth = () => {
+      if (!dataset) return;
+      const minVal = Math.max(1, Number($("input-min-dp").value) || 1);
+      const maxVal = Math.max(minVal, Number($("input-max-dp").value) || minVal);
+      QcView.renderTuneDepthWidget($("tune-depth-viz"), dataset, Object.assign({}, state, {
+        minDepth: minVal,
+        maxDepth: maxVal,
+      }));
+    };
+    $("input-min-dp")?.addEventListener("input", previewTuneDepth);
+    $("input-max-dp")?.addEventListener("input", previewTuneDepth);
     $("input-min-dp")?.addEventListener("change", (e) => {
       state.minDepth = Math.max(1, Number(e.target.value) || 1);
       recomputeAndRender();
