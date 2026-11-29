@@ -53,6 +53,22 @@ AA3 = {
 }
 
 _GTF_ATTR_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_.-]*)\s+(?:"([^"]*)"|([^;\s"]+))')
+_GFF3_ATTR_START_RE = re.compile(r'^\s*[A-Za-z_][A-Za-z0-9_.-]*=')
+_GTF_ATTR_START_RE = re.compile(r'^\s*[A-Za-z_][A-Za-z0-9_.-]*\s+"')
+_GENE_FTYPES = frozenset({'gene', 'ncrna_gene', 'pseudogene'})
+_TX_FTYPES = frozenset({
+    'mrna', 'transcript', 'lnc_rna', 'ncrna', 'trna', 'rrna',
+    'snorna', 'snrna', 'mirna', 'primary_transcript', 'pseudogenic_transcript',
+})
+
+
+def _is_gtf_attr_line(attr_str, default_is_gtf):
+    s = attr_str.lstrip()
+    if _GFF3_ATTR_START_RE.match(s):
+        return False
+    if _GTF_ATTR_START_RE.match(s):
+        return True
+    return default_is_gtf
 
 
 def _open_text(path, mode='rt'):
@@ -346,12 +362,14 @@ class VariantAnnotator:
         self.bins = self._load_annotations(gff_path)
 
     def _load_annotations(self, gff_path):
-        is_gtf = '.gtf' in os.path.basename(gff_path).lower()
+        default_is_gtf = '.gtf' in os.path.basename(gff_path).lower()
         genes = {}       # gene_id -> {'id', 'name', 'has_name', 'chrom', 'strand', 'start', 'end'}
         transcripts = {} # tx_id -> TranscriptModel
 
         with _open_text(gff_path, 'rt') as fh:
             for line in fh:
+                if line.startswith('##FASTA'):
+                    break
                 if not line or line.startswith('#'):
                     continue
                 cols = line.rstrip('\r\n').split('\t')
@@ -360,11 +378,14 @@ class VariantAnnotator:
                 chrom, _, ftype, start_s, end_s, _, strand, phase_s, attr_s = cols
                 self.gff_chroms.add(chrom)
                 start, end = int(start_s), int(end_s)
-                attrs = _parse_attrs(attr_s, is_gtf)
+                line_is_gtf = _is_gtf_attr_line(attr_s, default_is_gtf)
+                attrs = _parse_attrs(attr_s, line_is_gtf)
+                raw_attr = attr_s.strip()
+                bare_id = raw_attr if (not attrs and raw_attr and not any(c in raw_attr for c in ' \t;="')) else None
                 fl = ftype.lower()
 
-                if fl == 'gene':
-                    gid = attrs.get('ID') or attrs.get('gene_id') or '{}:{}-{}'.format(chrom, start, end)
+                if fl in _GENE_FTYPES:
+                    gid = attrs.get('ID') or attrs.get('gene_id') or bare_id or '{}:{}-{}'.format(chrom, start, end)
                     explicit_name = attrs.get('Name') or attrs.get('gene_name') or attrs.get('gene')
                     genes[gid] = {
                         'id': gid,
@@ -375,17 +396,25 @@ class VariantAnnotator:
                         'start': start,
                         'end': end,
                     }
-                elif fl in ('mrna', 'transcript'):
-                    tid = attrs.get('ID') or attrs.get('transcript_id') or '{}:{}-{}'.format(chrom, start, end)
-                    gid = attrs.get('Parent', '').split(',')[0] or attrs.get('gene_id') or tid
+                elif fl in _TX_FTYPES:
+                    tid = attrs.get('ID') or attrs.get('transcript_id') or bare_id or '{}:{}-{}'.format(chrom, start, end)
+                    gid = attrs.get('Parent', '').split(',')[0].strip() or attrs.get('gene_id') or tid
                     ginfo = genes.get(gid, {})
                     if ginfo.get('has_name'):
                         gname = ginfo['name']
                     else:
-                        gname = attrs.get('gene_name') or attrs.get('Name') or ginfo.get('name') or gid
-                    transcripts[tid] = TranscriptModel(chrom, tid, gid, gname, strand, start, end)
+                        gname = attrs.get('gene_name') or attrs.get('gene') or attrs.get('Name') or ginfo.get('name') or gid
+                    if tid in transcripts:
+                        tx = transcripts[tid]
+                        tx.gene_id = gid
+                        tx.gene_name = gname
+                        tx.strand = strand if strand in ('+', '-') else tx.strand
+                        tx.start = min(tx.start, start)
+                        tx.end = max(tx.end, end)
+                    else:
+                        transcripts[tid] = TranscriptModel(chrom, tid, gid, gname, strand, start, end)
                 elif fl in ('exon', 'cds', 'stop_codon', 'five_prime_utr', 'three_prime_utr', '5utr', '3utr'):
-                    if is_gtf:
+                    if line_is_gtf:
                         tid = attrs.get('transcript_id') or attrs.get('gene_id')
                         parents = [tid] if tid else []
                         gid = attrs.get('gene_id') or tid or ''
@@ -393,18 +422,23 @@ class VariantAnnotator:
                     else:
                         raw_p = attrs.get('Parent', '')
                         parents = [p.strip() for p in raw_p.split(',') if p.strip()]
-                        gid = attrs.get('gene_id') or attrs.get('Name') or ''
-                        gname = attrs.get('gene_name') or attrs.get('Name') or gid
+                        gid = attrs.get('gene_id') or ''
+                        gname = attrs.get('gene_name') or attrs.get('gene') or ''
 
                     for tid in parents:
                         if tid not in transcripts:
-                            ginfo = genes.get(gid, {})
-                            tx_gid = gid or tid
-                            tx_gname = ginfo.get('name') if ginfo.get('has_name') else (gname or tx_gid)
+                            tx_gid = tid if (tid in genes or not gid) else gid
+                            ginfo = genes.get(tx_gid, {})
+                            tx_gname = ginfo['name'] if ginfo.get('has_name') else (gname or ginfo.get('name') or tx_gid)
                             transcripts[tid] = TranscriptModel(
                                 chrom, tid, tx_gid, tx_gname, strand, start, end
                             )
                         tx = transcripts[tid]
+                        if gid and tx.gene_id == tx.tx_id and tid != gid:
+                            tx.gene_id = gid
+                            tx.gene_name = genes.get(gid, {}).get('name') or gname or gid
+                        if gname and (tx.gene_name == tx.gene_id or tx.gene_name == tx.tx_id):
+                            tx.gene_name = gname
                         if fl == 'exon':
                             tx.exons.append((start, end))
                         elif fl == 'cds':
@@ -422,6 +456,9 @@ class VariantAnnotator:
         for tx in transcripts.values():
             if tx.gene_id in genes and genes[tx.gene_id].get('has_name'):
                 tx.gene_name = genes[tx.gene_id]['name']
+            elif tx.tx_id in genes and genes[tx.tx_id].get('has_name'):
+                tx.gene_id = tx.tx_id
+                tx.gene_name = genes[tx.tx_id]['name']
             tx.gene_name = _sanitize_ann(tx.gene_name)
             tx.gene_id = _sanitize_ann(tx.gene_id)
             tx.tx_id = _sanitize_ann(tx.tx_id)

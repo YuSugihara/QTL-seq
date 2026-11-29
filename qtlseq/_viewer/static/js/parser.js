@@ -325,24 +325,33 @@
       .trim();
   }
 
+  const GENE_FTYPES = new Set(["gene", "ncrna_gene", "pseudogene"]);
+  const TX_FTYPES = new Set([
+    "mrna", "transcript", "lnc_rna", "ncrna", "trna", "rrna",
+    "snorna", "snrna", "mirna", "primary_transcript", "pseudogenic_transcript",
+  ]);
+  const EXON_FTYPES = new Set(["exon", "cds"]);
+  const GFF3_ATTR_START_RE = /^\s*[A-Za-z_][A-Za-z0-9_.-]*=/;
+
   function parseAttributes(attrStr) {
     const out = {};
     if (!attrStr) return out;
-    // GFF3 style key=val;key2=val2 OR GTF style key "val";
-    if (attrStr.includes("=")) {
+    // GFF3 style key=val;key2=val2 (require leading key= to avoid '=' inside GTF quotes)
+    if (GFF3_ATTR_START_RE.test(attrStr)) {
       const parts = attrStr.split(";");
       for (const p of parts) {
         const eq = p.indexOf("=");
         if (eq <= 0) continue;
         const k = p.slice(0, eq).trim();
-        const v = p.slice(eq + 1).trim();
+        let v = p.slice(eq + 1).trim();
+        try { v = decodeURIComponent(v); } catch (_e) {}
         out[k] = v;
       }
     } else {
-      const re = /(\w+)\s+"([^"]+)"/g;
+      const re = /([A-Za-z_][A-Za-z0-9_.-]*)\s+(?:"([^"]*)"|([^;\s"]+))/g;
       let m;
       while ((m = re.exec(attrStr)) !== null) {
-        out[m[1]] = m[2];
+        out[m[1]] = m[2] !== undefined ? m[2] : m[3];
       }
     }
     return out;
@@ -357,22 +366,27 @@
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+      if (line.startsWith("##FASTA")) break;
       if (!line || line[0] === "#") continue;
       const c = line.split("\t");
       if (c.length < 9) continue;
       const chrom = c[0];
       if (regionFilter && chrom !== regionFilter.chrom) continue;
       const ftype = c[2];
+      const fl = ftype.toLowerCase();
+      if (!GENE_FTYPES.has(fl) && !TX_FTYPES.has(fl) && !EXON_FTYPES.has(fl)) continue;
       const start = Number(c[3]);
       const end = Number(c[4]);
       if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
       if (regionFilter && (end < regionFilter.start || start > regionFilter.end)) continue;
 
       const strand = c[6] === "+" || c[6] === "-" ? c[6] : ".";
+      const rawAttr = c[8].trim();
       const attrs = parseAttributes(c[8]);
+      const bareId = (!Object.keys(attrs).length && rawAttr && !/[\s;="]/.test(rawAttr)) ? rawAttr : null;
 
-      if (ftype === "gene") {
-        const rawId = attrs.ID || attrs.gene_id || `${chrom}:${start}-${end}`;
+      if (GENE_FTYPES.has(fl)) {
+        const rawId = attrs.ID || attrs.gene_id || bareId || `${chrom}:${start}-${end}`;
         const cid = cleanFeatureId(rawId);
         const name = cleanFeatureId(attrs.Name || attrs.gene_name || attrs.gene || cid);
         const g = {
@@ -382,22 +396,22 @@
           start,
           end,
           strand,
-          biotype: attrs.biotype || attrs.gene_biotype || "",
+          biotype: attrs.biotype || attrs.gene_biotype || attrs.gene_type || "",
           exons: [],
         };
         geneById.set(rawId, g);
         geneById.set(cid, g);
         if (!genesByChr.has(chrom)) genesByChr.set(chrom, []);
         genesByChr.get(chrom).push(g);
-      } else if (ftype === "mRNA" || ftype === "transcript") {
-        const txId = attrs.ID || attrs.transcript_id;
-        const parentRaw = (attrs.Parent || attrs.gene_id || "").split(",")[0];
+      } else if (TX_FTYPES.has(fl)) {
+        const txId = attrs.ID || attrs.transcript_id || bareId;
+        const parentRaw = (attrs.Parent || attrs.gene_id || "").split(",")[0].trim();
         if (txId && parentRaw) {
           txToGene.set(txId, parentRaw);
           txToGene.set(cleanFeatureId(txId), cleanFeatureId(parentRaw));
         }
-      } else if (ftype === "exon" || ftype === "CDS") {
-        exonsPending.push({ chrom, ftype, start, end, strand, attrs });
+      } else {
+        exonsPending.push({ chrom, ftype: fl === "cds" ? "CDS" : "exon", start, end, strand, attrs });
       }
     }
 
@@ -417,24 +431,27 @@
         if (!targetGene) {
           targetGene = {
             id: gid,
-            name: cleanFeatureId(ex.attrs.gene_name || gid),
+            name: cleanFeatureId(ex.attrs.gene_name || ex.attrs.gene || gid),
             chrom: ex.chrom,
             start: ex.start,
             end: ex.end,
             strand: ex.strand,
-            biotype: "",
+            biotype: ex.attrs.gene_biotype || ex.attrs.gene_type || "",
             exons: [],
           };
           geneById.set(gid, targetGene);
           if (!genesByChr.has(ex.chrom)) genesByChr.set(ex.chrom, []);
           genesByChr.get(ex.chrom).push(targetGene);
-        } else {
-          targetGene.start = Math.min(targetGene.start, ex.start);
-          targetGene.end = Math.max(targetGene.end, ex.end);
         }
       }
       if (targetGene) {
+        const candName = cleanFeatureId(ex.attrs.gene_name || ex.attrs.gene || "");
+        if (candName && targetGene.name === targetGene.id) {
+          targetGene.name = candName;
+        }
         targetGene.exons.push({ start: ex.start, end: ex.end, type: ex.ftype });
+        if (ex.start < targetGene.start) targetGene.start = ex.start;
+        if (ex.end > targetGene.end) targetGene.end = ex.end;
       }
     }
 

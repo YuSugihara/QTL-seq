@@ -1190,6 +1190,33 @@ class TestQTLseqV3(unittest.TestCase):
             self.assertIn('PARENT_GT', cv_df.columns)
             self.assertEqual(cv_df.iloc[0]['PARENT_GT'], '1/1')
 
+            # GFF3/GTF robustness: unsorted CDS-before-mRNA, direct gene->CDS symbol, .gff GTF, ##FASTA stop
+            rob_fa = os.path.join(tmpdir, 'rob.fa')
+            rob_gff = os.path.join(tmpdir, 'rob.gff')
+            with open(rob_fa, 'w') as fh:
+                fh.write('>chr1\n' + 'ATGTTTTAA' + ('A' * 91) + 'ATGAAATAA' + ('A' * 100) + '\n')
+            with open(rob_gff, 'w') as fh:
+                fh.write(
+                    '##gff-version 3\n'
+                    'chr1\tsrc\texon\t1\t9\t.\t+\t.\tID=e1;Parent=tx_unsort\n'
+                    'chr1\tsrc\tCDS\t1\t9\t.\t+\t0\tID=c1;Parent=tx_unsort\n'
+                    'chr1\tsrc\tmRNA\t1\t9\t.\t+\t.\tID=tx_unsort;Parent=g_unsort\n'
+                    'chr1\tsrc\tgene\t1\t9\t.\t+\t.\tID=g_unsort;Name=UNSORTED1\n'
+                    'chr1\tRefSeq\tgene\t101\t109\t.\t+\t.\tID=gene-b0001;Name=thrL;gene=thrL\n'
+                    'chr1\tRefSeq\tCDS\t101\t109\t.\t+\t0\tID=cds-NP_1;Parent=gene-b0001;Name=NP_1;gene=thrL\n'
+                    'chr1\tAUGUSTUS\tgene\t150\t165\t.\t+\t.\tg_aug\n'
+                    'chr1\tAUGUSTUS\ttranscript\t150\t165\t.\t+\t.\tg_aug.t1\n'
+                    'chr1\tAUGUSTUS\texon\t150\t165\t.\t+\t.\tgene_id "g_aug"; transcript_id "g_aug.t1"; product "A=B"; gene_name "AtGene";\n'
+                    'chr1\tAUGUSTUS\tCDS\t150\t158\t.\t+\t0\tgene_id "g_aug"; transcript_id "g_aug.t1"; product "A=B"; gene_name "AtGene";\n'
+                    '##FASTA\n'
+                    '>chr1\n'
+                    'ATGTTTTAA\n'
+                )
+            rob_ann = VariantAnnotator(rob_fa, rob_gff)
+            self.assertIn('|UNSORTED1|', rob_ann.annotate_variant('chr1', 5, 'T', 'A'))
+            self.assertIn('|thrL|', rob_ann.annotate_variant('chr1', 105, 'A', 'T'))
+            self.assertIn('|AtGene|', rob_ann.annotate_variant('chr1', 152, 'A', 'T'))
+
 
 if __name__ == '__main__':
     unittest.main()
