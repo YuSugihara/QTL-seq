@@ -203,7 +203,7 @@
     return { regions, totalBp: totalRaw };
   }
 
-  function drawVariantDot(ctx, x, y, v, baseColor, highColor, modColor, isSelected) {
+  function drawVariantDot(ctx, x, y, v, baseColor, highColor, modColor, isSelected, opts) {
     if (isSelected) {
       ctx.save();
       ctx.beginPath();
@@ -216,7 +216,9 @@
       ctx.restore();
       return;
     }
-    if (v.impact === "HIGH") {
+    const showHigh = !opts || opts.showHigh !== false;
+    const showMod = !opts || opts.showModerate !== false;
+    if (v.impact === "HIGH" && showHigh) {
       ctx.strokeStyle = highColor;
       ctx.lineWidth = 1.9;
       ctx.beginPath();
@@ -225,7 +227,7 @@
       ctx.moveTo(x + 3.6, y - 3.6);
       ctx.lineTo(x - 3.6, y + 3.6);
       ctx.stroke();
-    } else if (v.impact === "MODERATE") {
+    } else if (v.impact === "MODERATE" && showMod) {
       ctx.strokeStyle = modColor;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -415,6 +417,11 @@
 
     drawCrispAxesAndGrid(ctx, pad, plotW, plotH, yScale, metricMeta, pal, false, false);
 
+    const impactOpts = {
+      showHigh: state.showHigh !== false,
+      showModerate: state.showModerate !== false,
+    };
+
     for (const reg of regions) {
       const xBase = pad.l + reg.x0;
       const bw = reg.x1 - reg.x0;
@@ -425,15 +432,17 @@
         for (let i = 0; i < nO; i += stride) {
           const v = vars[i];
           const x = xBase + ((i + 0.5) / nO) * bw;
-          drawVariantDot(ctx, x, yScale(metricMeta.varVal(v)), v, metricMeta.dotColor, pal.high, pal.moderate, false);
+          drawVariantDot(ctx, x, yScale(metricMeta.varVal(v)), v, metricMeta.dotColor, pal.high, pal.moderate, false, impactOpts);
         }
       } else {
         const xMap = (bp) => xBase + (Math.min(Math.max(bp, 0), reg.spanBp) / reg.spanBp) * bw;
         const vars = analysis.byChr.get(reg.chrom) || [];
         const stride = vars.length > 1500 ? Math.ceil(vars.length / 1500) : 1;
-        for (let i = 0; i < vars.length; i += stride) {
+        for (let i = 0; i < vars.length; i++) {
           const v = vars[i];
-          drawVariantDot(ctx, xMap(v.pos), yScale(metricMeta.varVal(v)), v, metricMeta.dotColor, pal.high, pal.moderate, false);
+          const isHighActive = v.impact === "HIGH" && impactOpts.showHigh;
+          if (!isHighActive && i % stride !== 0) continue;
+          drawVariantDot(ctx, xMap(v.pos), yScale(metricMeta.varVal(v)), v, metricMeta.dotColor, pal.high, pal.moderate, false, impactOpts);
         }
 
         const wins = analysis.windowsByChr.get(reg.chrom) || [];
@@ -536,14 +545,18 @@
 
       drawPeakFill(ctx, visWins, xScale, yScale, mMeta, pal.peakFill);
 
+      const impactOpts = {
+        showHigh: state.showHigh !== false,
+        showModerate: state.showModerate !== false,
+      };
       for (let i = 0; i < visVars.length; i++) {
         const v = visVars[i];
-        const isSpecial = v.impact === "HIGH" || v.impact === "MODERATE";
+        const isSpecial = (v.impact === "HIGH" && impactOpts.showHigh) || (v.impact === "MODERATE" && impactOpts.showModerate);
         const isSel = state.selectedVariant && state.selectedVariant.chrom === v.chrom && state.selectedVariant.pos === v.pos;
         if (!isSpecial && !isSel && i % stride !== 0) continue;
         const vx = xScale(v.pos);
         const vy = yScale(mMeta.varVal(v));
-        drawVariantDot(ctx, vx, vy, v, mMeta.dotColor, pal.high, pal.moderate, isSel);
+        drawVariantDot(ctx, vx, vy, v, mMeta.dotColor, pal.high, pal.moderate, isSel, impactOpts);
         hits.push({ x: vx, y: vy, v, trackKey: mMeta.key, trackLabel: mMeta.label });
       }
 
@@ -665,8 +678,10 @@
         items.push(`<span class="legend-item"><span class="legend-dot" style="background:${tracks[0].dotColor}"></span>Variant</span>`);
       }
       if (dataset.hasImpact) {
-        items.push(`<span class="legend-item"><strong style="color:${pal.high}">×</strong> HIGH</span>`);
-        items.push(`<span class="legend-item"><strong style="color:${pal.moderate}">+</strong> MOD</span>`);
+        const showHigh = state.showHigh !== false;
+        const showMod = state.showModerate !== false;
+        items.push(`<button type="button" class="legend-toggle${showHigh ? "" : " is-off"}" data-legend-toggle="high" aria-pressed="${showHigh ? "true" : "false"}" title="Click to show/hide HIGH-impact markers (×)"><strong style="color:${pal.high}">×</strong> HIGH</button>`);
+        items.push(`<button type="button" class="legend-toggle${showMod ? "" : " is-off"}" data-legend-toggle="moderate" aria-pressed="${showMod ? "true" : "false"}" title="Click to show/hide MODERATE-impact markers (+)"><strong style="color:${pal.moderate}">+</strong> MOD</button>`);
       }
       legendEl.innerHTML = items.join("");
     }
@@ -717,6 +732,7 @@
       parts.push(`<text x="${pad.l - 8}" y="${y}" text-anchor="end" dominant-baseline="middle" font-size="11" fill="#525e6e">${tk.toFixed(metricMeta.twoSided ? 1 : 2)}</text>`);
     }
 
+    const showHigh = !state || state.showHigh !== false;
     parts.push('<g clip-path="url(#ov-plot-clip)">');
     for (const reg of regions) {
       const xBase = pad.l + reg.x0;
@@ -736,10 +752,11 @@
         const stride = vars.length > 2000 ? Math.ceil(vars.length / 2000) : 1;
         for (let i = 0; i < vars.length; i++) {
           const v = vars[i];
-          if (v.impact !== "HIGH" && i % stride !== 0) continue;
+          const isHighActive = v.impact === "HIGH" && showHigh;
+          if (!isHighActive && i % stride !== 0) continue;
           const vx = xMap(v.pos).toFixed(1);
           const vy = yScale(metricMeta.varVal(v)).toFixed(1);
-          if (v.impact === "HIGH") {
+          if (isHighActive) {
             parts.push(`<path d="M${Number(vx) - 3},${Number(vy) - 3} L${Number(vx) + 3},${Number(vy) + 3} M${Number(vx) + 3},${Number(vy) - 3} L${Number(vx) - 3},${Number(vy) + 3}" stroke="${PALETTE.high}" stroke-width="1.6"/>`);
           } else {
             parts.push(`<circle cx="${vx}" cy="${vy}" r="1.6" fill="${metricMeta.dotColor}" opacity="0.55"/>`);
@@ -801,6 +818,8 @@
       `<defs>${clipDefs}</defs>`,
       `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="700" fill="#181d24">Chr ${svgEsc(chrom)} — ${svgEsc(titleLabel)} (${Math.round(xStart).toLocaleString("en-US")}..${Math.round(xEnd).toLocaleString("en-US")} bp)</text>`,
     ];
+    const showHigh = !state || state.showHigh !== false;
+    const showMod = !state || state.showModerate !== false;
     const stride = chromVars.length > 5000 ? Math.ceil(chromVars.length / 5000) : 1;
     for (let bIdx = 0; bIdx < bands.length; bIdx++) {
       const band = bands[bIdx];
@@ -817,12 +836,14 @@
       parts.push(`<g clip-path="url(#chr-band-clip-${bIdx})">`);
       for (let i = 0; i < chromVars.length; i++) {
         const v = chromVars[i];
-        if (v.impact !== "HIGH" && v.impact !== "MODERATE" && i % stride !== 0) continue;
+        const isHighActive = v.impact === "HIGH" && showHigh;
+        const isModActive = v.impact === "MODERATE" && showMod;
+        if (!isHighActive && !isModActive && i % stride !== 0) continue;
         const vx = xMap(v.pos).toFixed(1);
         const vy = yMap(mMeta.varVal(v)).toFixed(1);
-        if (v.impact === "HIGH") {
+        if (isHighActive) {
           parts.push(`<path d="M${Number(vx) - 3.5},${Number(vy) - 3.5} L${Number(vx) + 3.5},${Number(vy) + 3.5} M${Number(vx) + 3.5},${Number(vy) - 3.5} L${Number(vx) - 3.5},${Number(vy) + 3.5}" stroke="${PALETTE.high}" stroke-width="1.8"/>`);
-        } else if (v.impact === "MODERATE") {
+        } else if (isModActive) {
           parts.push(`<path d="M${Number(vx) - 3.5},${vy} L${Number(vx) + 3.5},${vy} M${vx},${Number(vy) - 3.5} L${vx},${Number(vy) + 3.5}" stroke="${PALETTE.moderate}" stroke-width="1.5"/>`);
         } else {
           parts.push(`<circle cx="${vx}" cy="${vy}" r="1.9" fill="${mMeta.dotColor}" opacity="0.6"/>`);

@@ -609,6 +609,26 @@ code, .mono { font-family: var(--font-mono); }
 .legend-swatch-dash { width: 13px; height: 0; border-top: 2px dashed var(--p95); display: inline-block; }
 .legend-swatch-fill { width: 11px; height: 9px; border-radius: 1px; display: inline-block; }
 .legend-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+.legend-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 0.12s, background 0.12s;
+}
+.legend-toggle:hover { background: var(--surface-sub); }
+.legend-toggle.is-off {
+  opacity: 0.42;
+  text-decoration: line-through;
+  background: transparent;
+  color: var(--ink-muted);
+}
 
 .gene-track-section {
   flex-shrink: 0;

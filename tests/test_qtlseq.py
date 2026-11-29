@@ -711,6 +711,36 @@ class TestQTLseqV3(unittest.TestCase):
             self.assertEqual(len(trim_warns), 1)
             self.assertIsNone(trim_warns[0]['suggested_value'])
 
+            diag_dense_lowd = diagnose_parameters(
+                {
+                    'fastq': [], 'bam': {},
+                    'filter_summary': {'kept_variants': 582001, 'total_vcf_records': 1164649, 'discard_reasons': {}},
+                    'variant': {},
+                    'window': {'median_variants_per_window': 450.0, 'pct_empty_windows': 0.0},
+                },
+                {'min_depth': 3, 'max_depth': 50, 'window': 1000, 'step': 50},
+                tool='qtlseq',
+            )
+            self.assertTrue(any(
+                w['parameter'] == '-d / --min-depth' and 'Tune panel' in w['message']
+                for w in diag_dense_lowd['warnings']
+            ))
+
+            diag_sparse_lowd = diagnose_parameters(
+                {
+                    'fastq': [], 'bam': {},
+                    'filter_summary': {'kept_variants': 2500, 'total_vcf_records': 10000, 'discard_reasons': {}},
+                    'variant': {},
+                    'window': {'median_variants_per_window': 5.0, 'pct_empty_windows': 0.0},
+                },
+                {'min_depth': 4, 'max_depth': 50, 'window': 2000, 'step': 100},
+                tool='qtlseq',
+            )
+            self.assertFalse(any(
+                w['parameter'] == '-d / --min-depth' and 'Tune panel' in w['message']
+                for w in diag_sparse_lowd['warnings']
+            ))
+
             # 5. CLI trimming default-ON for FASTQ, --no-trim, BAM-only, and conflict errors
             ref = os.path.join(tmp, 'r.fa')
             fq = os.path.join(tmp, 's.fq.gz')

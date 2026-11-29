@@ -21,6 +21,8 @@
     maxDepth: 50,
     includeIndels: false,
     impactFilter: "ALL",
+    showHigh: true,
+    showModerate: true,
     zoomRange: null,
     brush: null,
     selectedVariant: null,
@@ -300,6 +302,8 @@
     state.maxDepth = (uiOverrides && uiOverrides.maxDepth) || ds.defaults.maxDepth || 250;
     state.includeIndels = (uiOverrides && uiOverrides.includeIndels !== undefined) ? Boolean(uiOverrides.includeIndels) : Boolean(ds.defaults.includeIndels);
     state.impactFilter = (uiOverrides && uiOverrides.impactFilter) || "ALL";
+    state.showHigh = (uiOverrides && uiOverrides.showHigh !== undefined) ? Boolean(uiOverrides.showHigh) : true;
+    state.showModerate = (uiOverrides && uiOverrides.showModerate !== undefined) ? Boolean(uiOverrides.showModerate) : true;
     state.metric = (uiOverrides && uiOverrides.metric) || "delta";
     state.qtlTracks = (uiOverrides && uiOverrides.qtlTracks)
       ? Object.assign({ bulk1: true, bulk2: true, delta: true }, uiOverrides.qtlTracks)
@@ -808,6 +812,15 @@
       state.impactFilter = e.target.value;
       state.page = 0;
       recomputeAndRender();
+    });
+    $("chr-legend")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-legend-toggle]");
+      if (!btn || !dataset) return;
+      const which = btn.dataset.legendToggle;
+      if (which === "high") state.showHigh = !state.showHigh;
+      else if (which === "moderate") state.showModerate = !state.showModerate;
+      else return;
+      renderPlotsOnly();
     });
     $("btn-reset-controls")?.addEventListener("click", () => {
       if (dataset) populateRunUI(dataset);

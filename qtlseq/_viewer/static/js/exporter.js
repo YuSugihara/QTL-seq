@@ -203,6 +203,8 @@
         maxDepth: state.maxDepth,
         includeIndels: state.includeIndels,
         impactFilter: state.impactFilter,
+        showHigh: state.showHigh !== false,
+        showModerate: state.showModerate !== false,
         metric: state.metric,
       },
     };

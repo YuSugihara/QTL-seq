@@ -824,6 +824,22 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                 'suggested_value': str(int(cand_w)) if int(cand_w) < win_kb else None,
             })
 
+        kept_vars = int(fstats.get('kept_variants', 0) or 0) if isinstance(fstats, dict) else 0
+        if min_depth <= 4 and (med_w >= 20.0 or kept_vars >= 5000):
+            warnings_out.append({
+                'severity': 'info',
+                'stage': 'variant',
+                'sample': tool,
+                'parameter': '-d / --min-depth',
+                'message': (
+                    'Low minimum depth (-d {}) preserves low-coverage candidate variants, but abundant '
+                    'low-depth sites raise sliding-window p95 thresholds and can mask broad QTL peaks; '
+                    'inspect -d 6..8 (e.g. via qtlplot -d 8 or the Tune panel in report.html) to check '
+                    'peak sensitivity.'.format(min_depth)
+                ),
+                'suggested_value': None,
+            })
+
     n_contigs = qc_metrics.get('n_contigs') or max((int(bm.get('n_contigs', 0) or 0) for bm in bam_dict.values()), default=0)
     assembly_level = auto_recs.get('assembly_level')
     if assembly_level == 'scaffold-level' or (not assembly_level and n_contigs >= 100):

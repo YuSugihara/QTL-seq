@@ -185,11 +185,13 @@
     ctx.rect(pad.l, pad.t, plotW, plotH);
     ctx.clip();
 
+    const showHigh = !state || state.showHigh !== false;
+    const showMod = !state || state.showModerate !== false;
     const highModPos = [];
     for (let i = 0; i < chrVars.length; i++) {
       const v = chrVars[i];
       if (v.pos < xStart || v.pos > xEnd) continue;
-      if (v.impact === "HIGH" || v.impact === "MODERATE") {
+      if ((v.impact === "HIGH" && showHigh) || (v.impact === "MODERATE" && showMod)) {
         highModPos.push(v);
         const vx = xMap(v.pos);
         ctx.strokeStyle = v.impact === "HIGH" ? "rgba(123, 44, 111, 0.35)" : "rgba(213, 94, 0, 0.28)";
