@@ -37,7 +37,8 @@ STEP_GRID_KB = (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)
 CONTIG_LEN_GRID_BP = (
     10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 50_000_000
 )
-FASTP_MIN_LEN_LADDER = (100, 75, 65, 50, 35, 30, 25)
+FASTP_MIN_LEN_LADDER = (100, 75, 65, 50, 35)
+FASTP_ADAPTER_ONLY_PARAMS = '-Q -L'
 
 
 def is_auto(val):
@@ -185,7 +186,7 @@ def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False, ad
             best_p = p
             break
 
-    if best_l != l_start:
+    if best_l != l_start and best_p['retention'] >= target_retention:
         return _format_fastp_params(best_l), (
             'auto fastp probe ({} reads, mean {:.1f} bp): -l {} retained {:.1f}% ({:.1f}% too_short) -> relaxed to -l {} ({:.1f}% retained)'.format(
                 probe0['before_reads'],
@@ -197,9 +198,14 @@ def resolve_fastp_params(r1, r2, requested_trim_params, no_auto_params=False, ad
                 best_p['retention'] * 100.0,
             )
         )
-    return _format_fastp_params(l_start), (
-        'auto fastp probe ({} reads, mean {:.1f} bp): -l {} retained {:.1f}% (already at floor)'.format(
-            probe0['before_reads'], mean_len, l_start, probe0['retention'] * 100.0
+    return FASTP_ADAPTER_ONLY_PARAMS, (
+        'auto fastp probe ({} reads, mean {:.1f} bp): quality trimming retained only {:.1f}% at -l {} ({:.1f}% too_short at -l {}) -> switched to adapter-only trimming ("-Q -L") to preserve aligner-safe read length'.format(
+            probe0['before_reads'],
+            mean_len,
+            best_p['retention'] * 100.0,
+            best_l,
+            probe0['too_short_frac'] * 100.0,
+            l_start,
         )
     )
 

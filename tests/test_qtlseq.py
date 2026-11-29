@@ -607,8 +607,9 @@ class TestQTLseqV3(unittest.TestCase):
             if shutil.which('fastp'):
                 tp_d150, _ = resolve_fastp_params(deg150_1, deg150_2, None)
                 self.assertIn('-l 75', tp_d150)
-                tp_d75, _ = resolve_fastp_params(deg75_1, deg75_2, None)
-                self.assertTrue('-l 30' in tp_d75 or '-l 25' in tp_d75, msg=tp_d75)
+                tp_d75, r_d75 = resolve_fastp_params(deg75_1, deg75_2, None)
+                self.assertEqual(tp_d75, '-Q -L', msg=tp_d75)
+                self.assertIn('adapter-only', r_d75)
 
             fq1_clean = os.path.join(tmp, 'len_75_1.fq.gz')
             fq2_clean = os.path.join(tmp, 'len_75_2.fq.gz')
