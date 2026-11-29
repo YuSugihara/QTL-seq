@@ -2,7 +2,7 @@
 
 All notable changes to **QTL-seq** are documented in this file.
 
-## [3.0.0] - Unreleased
+## [3.0.0] - 2026-11-29
 
 ### Breaking Changes / Migration from v2.x
 - **100% Java-free dependencies**:
