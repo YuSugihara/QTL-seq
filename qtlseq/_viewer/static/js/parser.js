@@ -325,10 +325,10 @@
       .trim();
   }
 
-  const GENE_FTYPES = new Set(["gene", "ncrna_gene", "pseudogene"]);
+  const GENE_FTYPES = new Set(["gene", "ncrna_gene", "pseudogene", "protein_coding_gene", "transposable_element_gene"]);
   const TX_FTYPES = new Set([
     "mrna", "transcript", "lnc_rna", "ncrna", "trna", "rrna",
-    "snorna", "snrna", "mirna", "primary_transcript", "pseudogenic_transcript",
+    "snorna", "snrna", "mirna", "primary_transcript", "pseudogenic_transcript", "mrna_te_gene",
   ]);
   const EXON_FTYPES = new Set(["exon", "cds"]);
   const GFF3_ATTR_START_RE = /^\s*[A-Za-z_][A-Za-z0-9_.-]*=/;

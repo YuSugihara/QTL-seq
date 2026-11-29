@@ -267,14 +267,14 @@ def _plot_track(
         fig.legend(
             handles=handles,
             loc='upper center',
-            bbox_to_anchor=(0.5, 0.992),
+            bbox_to_anchor=(0.5, 1.0 - 0.08 / max(total_h, 1.0)),
             ncol=len(handles),
             frameon=False,
             fontsize=9.6,
             handlelength=1.9,
             columnspacing=1.4,
         )
-        top_frac = max(0.84, 1.0 - 0.45 / max(total_h, 1.0))
+        top_frac = max(0.84, 1.0 - 0.62 / max(total_h, 1.0))
         fig.tight_layout(rect=(0.0, 0.0, 1.0, top_frac), h_pad=white_space, w_pad=1.0)
 
         eff_dpi = _effective_dpi(fig, dpi, is_vector)
@@ -426,12 +426,22 @@ def plot_manhattan(
         ax.axhline(0.0, linestyle='--', linewidth=0.95, color='#334155', zorder=1.5)
         ax.set_xlim(-total_x * 0.008, total_x * 1.008)
         ax.set_ylim(-1.05, 1.05)
-        ax.set_xticks(ticks)
         ax.set_yticks([-1.0, -0.5, 0.0, 0.5, 1.0])
         max_lbl_len = max((len(str(l).splitlines()[0]) for l in labels), default=1)
         if n_chr > 20 or max_lbl_len > 6:
-            ax.set_xticklabels(labels, rotation=45, ha='right', fontsize=9.5)
+            min_dx = total_x * 0.020
+            cand_pairs = list(zip(ticks, labels))
+            has_other = bool(cand_pairs and str(cand_pairs[-1][1]).startswith('Other'))
+            priority = ([cand_pairs[-1]] if has_other else []) + [cand_pairs[0]] + cand_pairs[1:(-1 if has_other else None)]
+            kept_pairs = []
+            for tk, lb in priority:
+                if all(abs(tk - pk) >= min_dx for pk, _ in kept_pairs):
+                    kept_pairs.append((tk, lb))
+            kept_pairs.sort(key=lambda x: x[0])
+            ax.set_xticks([pk for pk, _ in kept_pairs])
+            ax.set_xticklabels([lb for _, lb in kept_pairs], rotation=45, ha='right', fontsize=9.5)
         else:
+            ax.set_xticks(ticks)
             ax.set_xticklabels(labels, fontsize=10.5)
         ax.set_xlabel('Chromosome')
         ax.set_ylabel('$\\Delta$SNP-index')

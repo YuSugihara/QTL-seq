@@ -823,7 +823,7 @@
     $("select-impact")?.addEventListener("change", (e) => {
       state.impactFilter = e.target.value;
       state.page = 0;
-      recomputeAndRender();
+      renderTablesOnly();
     });
     $("chr-legend")?.addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-legend-toggle]");

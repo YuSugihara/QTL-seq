@@ -91,18 +91,36 @@
     "vcf", "out", "ref", "gff", "adapter", "cultivar", "wt_bulk", "bulk",
     "parent", "parent2", "bulk1", "bulk2", "path",
   ]);
+  const _CMD_KEYS = new Set(["reproducible_command", "command"]);
 
   function _scrubPathVal(val) {
     if (typeof val !== "string") return scrubLocalPaths(val);
     if (val.includes(",") && (val.includes("/") || val.includes("\\"))) {
       return val.split(",").map((part) => _scrubPathVal(part.trim())).join(",");
     }
-    if (val.includes("/") || val.includes("\\")) {
+    if (val.includes("/") || /^[A-Za-z]:\\/.test(val)) {
       const cleaned = val.replace(/[\\/]+$/, "");
       const parts = cleaned.split(/[\\/]/).filter(Boolean);
       return parts.length ? parts[parts.length - 1] : "path";
     }
     return scrubLocalString(val);
+  }
+
+  function _scrubCommandString(text) {
+    const raw = String(text);
+    const toks = raw.match(/'[^']*'|"[^"]*"|\S+/g);
+    if (!toks) return scrubLocalString(raw);
+    const quoteIfNeeded = (s) => (/\s/.test(s) ? `'${s.replace(/'/g, "'\"'\"'")}'` : s);
+    return toks.map((tok) => {
+      let inner = tok;
+      if ((tok.startsWith("'") && tok.endsWith("'")) || (tok.startsWith('"') && tok.endsWith('"'))) {
+        inner = tok.slice(1, -1);
+      }
+      if ((inner.includes("/") || /^[A-Za-z]:\\/.test(inner)) && !inner.startsWith("-")) {
+        return quoteIfNeeded(_scrubPathVal(inner));
+      }
+      return scrubLocalString(tok);
+    }).join(" ");
   }
 
   function scrubLocalPaths(obj) {
@@ -112,7 +130,15 @@
     if (typeof obj === "object") {
       const out = {};
       for (const [k, v] of Object.entries(obj)) {
-        if (_PATH_KEYS.has(k)) {
+        if (_CMD_KEYS.has(k)) {
+          if (Array.isArray(v)) {
+            out[k] = v.map((item) => (typeof item === "string" ? _scrubPathVal(item) : scrubLocalPaths(item)));
+          } else if (typeof v === "string") {
+            out[k] = _scrubCommandString(v);
+          } else {
+            out[k] = scrubLocalPaths(v);
+          }
+        } else if (_PATH_KEYS.has(k)) {
           out[k] = Array.isArray(v) ? v.map(_scrubPathVal) : _scrubPathVal(v);
         } else {
           out[k] = scrubLocalPaths(v);

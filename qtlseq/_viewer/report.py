@@ -17,10 +17,10 @@ from urllib.parse import unquote
 _PREFIX_RE = re.compile(r"^(?:gene|transcript|mRNA|CDS|exon):", re.IGNORECASE)
 _GTF_ATTR_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_.-]*)\s+(?:"([^"]*)"|([^;\s"]+))')
 _GFF3_ATTR_START_RE = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_.-]*=")
-_GENE_FTYPES = frozenset({"gene", "ncrna_gene", "pseudogene"})
+_GENE_FTYPES = frozenset({"gene", "ncrna_gene", "pseudogene", "protein_coding_gene", "transposable_element_gene"})
 _TX_FTYPES = frozenset({
     "mrna", "transcript", "lnc_rna", "ncrna", "trna", "rrna",
-    "snorna", "snrna", "mirna", "primary_transcript", "pseudogenic_transcript",
+    "snorna", "snrna", "mirna", "primary_transcript", "pseudogenic_transcript", "mrna_te_gene",
 })
 _EXON_FTYPES = frozenset({"exon", "cds"})
 _CHROM_PREFIX_RE = re.compile(r"^chr(?:omosome)?[-_.]?", re.IGNORECASE)
@@ -221,10 +221,14 @@ def parse_gff_file(gff_path):
                     tx_to_gene[_clean_id(tx_id)] = _clean_id(parent_raw)
             else:
                 norm_type = "CDS" if fl == "cds" else "exon"
-                exons_pending.append((chrom, norm_type, start, end, strand, attrs))
+                parent_str = attrs.get("Parent") or attrs.get("transcript_id") or attrs.get("gene_id") or ""
+                gene_id_str = attrs.get("gene_id") or ""
+                gene_name_str = attrs.get("gene_name") or attrs.get("gene") or ""
+                biotype_str = attrs.get("gene_biotype") or attrs.get("gene_type") or ""
+                exons_pending.append((chrom, norm_type, start, end, strand, parent_str, gene_id_str, gene_name_str, biotype_str))
 
-    for chrom, ftype, start, end, strand, attrs in exons_pending:
-        parents = (attrs.get("Parent") or attrs.get("transcript_id") or attrs.get("gene_id") or "").split(",")
+    for chrom, ftype, start, end, strand, parent_str, gene_id_str, gene_name_str, biotype_str in exons_pending:
+        parents = parent_str.split(",") if parent_str else ()
         target = None
         for p_raw in parents:
             p = p_raw.strip()
@@ -234,24 +238,24 @@ def parse_gff_file(gff_path):
             target = gene_by_id.get(gid) or gene_by_id.get(_clean_id(gid))
             if target is not None:
                 break
-        if target is None and attrs.get("gene_id"):
-            gid = _clean_id(attrs["gene_id"])
+        if target is None and gene_id_str:
+            gid = _clean_id(gene_id_str)
             target = gene_by_id.get(gid)
             if target is None:
                 target = {
                     "id": gid,
-                    "name": _clean_id(attrs.get("gene_name") or attrs.get("gene") or gid),
+                    "name": _clean_id(gene_name_str or gid),
                     "chrom": chrom,
                     "start": start,
                     "end": end,
                     "strand": strand,
-                    "biotype": attrs.get("gene_biotype") or attrs.get("gene_type") or "",
+                    "biotype": biotype_str,
                     "exons": [],
                 }
                 gene_by_id[gid] = target
                 genes_by_chr.setdefault(chrom, []).append(target)
         if target is not None:
-            cand_name = _clean_id(attrs.get("gene_name") or attrs.get("gene") or "")
+            cand_name = _clean_id(gene_name_str) if gene_name_str else ""
             if cand_name and target["name"] == target["id"]:
                 target["name"] = cand_name
             target["exons"].append({"start": start, "end": end, "type": ftype})

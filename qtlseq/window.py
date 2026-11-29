@@ -128,11 +128,12 @@ def detect_candidate_regions(
         eff_min_vars = 3 if (used_snp_df is not None and len(used_snp_df) >= 20) else 1
 
     snp_by_chr = dict(tuple(used_snp_df.groupby('CHROM', sort=False))) if (used_snp_df is not None and not used_snp_df.empty) else {}
+    all_by_chr = dict(tuple(snp_df.groupby('CHROM', sort=False))) if (snp_df is not None and not snp_df.empty) else {}
     pos_by_chr = (
         {str(k): np.sort(g['POSI'].to_numpy(dtype=np.int64)) for k, g in used_snp_df.groupby('CHROM', sort=False)}
         if (used_snp_df is not None and not used_snp_df.empty) else {}
     )
-    max_snp_pos = used_snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if (used_snp_df is not None and not used_snp_df.empty) else {}
+    max_snp_pos = snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if (snp_df is not None and not snp_df.empty) else {}
 
     for chr_name, chr_win in win_df.groupby('CHROM', sort=False):
         chr_limit = (contig_lengths or {}).get(chr_name) or max_snp_pos.get(chr_name)
@@ -196,6 +197,7 @@ def detect_candidate_regions(
             regions.append(cur)
 
         chr_snps = snp_by_chr.get(chr_name)
+        chr_all = all_by_chr.get(chr_name)
         for reg in regions:
             if reg['CHROM'] != chr_name or '_counted' in reg:
                 continue
@@ -204,13 +206,13 @@ def detect_candidate_regions(
                 abs_d = sub['delta_SNPindex'].abs()
                 reg['N_P95_SNPS'] = int((abs_d > sub['p95'].abs() + 1e-12).sum())
                 reg['N_P99_SNPS'] = int((abs_d > sub['p99'].abs() + 1e-12).sum())
-                if 'impact' in sub.columns:
-                    reg['N_HIGH_MOD'] = int(sub['impact'].isin(['HIGH', 'MODERATE']).sum())
-                else:
-                    reg['N_HIGH_MOD'] = 0
             else:
                 reg['N_P95_SNPS'] = 0
                 reg['N_P99_SNPS'] = 0
+            if chr_all is not None and not chr_all.empty and 'impact' in chr_all.columns:
+                all_sub = chr_all[(chr_all['POSI'] >= reg['START']) & (chr_all['POSI'] <= reg['END'])]
+                reg['N_HIGH_MOD'] = int(all_sub['impact'].isin(['HIGH', 'MODERATE']).sum())
+            else:
                 reg['N_HIGH_MOD'] = 0
             reg['SPAN_KB'] = round((reg['END'] - reg['START'] + 1) / 1000.0, 1)
             reg['_counted'] = True

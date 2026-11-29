@@ -375,18 +375,112 @@
     ctx.stroke();
   }
 
+  function shortenContigLabel(name, maxLen) {
+    const lim = maxLen || 16;
+    const s = String(name || "");
+    if (s.length <= lim) return s;
+    const head = Math.max(4, Math.min(6, Math.floor((lim - 1) / 2)));
+    const tail = Math.max(4, lim - head - 1);
+    return `${s.slice(0, head)}…${s.slice(-tail)}`;
+  }
+
+  function planOverviewXLabels(regions, padL, plotW, selectedChrom, peakChromSet, measureFn) {
+    const meas = typeof measureFn === "function" ? measureFn : (t) => String(t).length * 6.2;
+    const cands = (regions || []).map((reg) => {
+      const label = shortenContigLabel(reg.chrom, 16);
+      const cx = padL + (reg.x0 + reg.x1) / 2;
+      const tw = meas(label);
+      return {
+        reg,
+        cx,
+        drawX: cx,
+        align: "center",
+        left: cx - tw / 2,
+        right: cx + tw / 2,
+        label,
+        tw,
+        isSelected: !reg.isOther && reg.chrom === selectedChrom,
+        isPeak: Boolean(!reg.isOther && peakChromSet && peakChromSet.has(reg.chrom)),
+      };
+    });
+    if (!cands.length) return { rotated: false, padBottom: 22, items: [] };
+
+    if (cands[0].left < padL - 2) {
+      cands[0].align = "left";
+      cands[0].drawX = padL;
+      cands[0].left = padL;
+      cands[0].right = padL + cands[0].tw;
+    }
+    const last = cands[cands.length - 1];
+    if (last.right > padL + plotW + 2) {
+      last.align = "right";
+      last.drawX = padL + plotW;
+      last.right = padL + plotW;
+      last.left = padL + plotW - last.tw;
+    }
+
+    let fitsHoriz = cands[0].left >= padL - 2 && last.right <= padL + plotW + 2;
+    for (let i = 1; fitsHoriz && i < cands.length; i++) {
+      if (cands[i].left < cands[i - 1].right + 6) {
+        fitsHoriz = false;
+      }
+    }
+    if (fitsHoriz) {
+      return { rotated: false, padBottom: 22, items: cands };
+    }
+
+    const angle = (40 * Math.PI) / 180;
+    const cos40 = Math.cos(angle);
+    const sin40 = Math.sin(angle);
+    const minPitch = 15;
+    const ordered = [
+      ...cands.filter((c) => c.isSelected),
+      ...cands.filter((c) => !c.isSelected && c.isPeak),
+      ...cands.filter((c) => !c.isSelected && !c.isPeak && (c.reg.idx === 0 || c.reg.isOther)),
+      ...cands.filter((c) => !c.isSelected && !c.isPeak && c.reg.idx !== 0 && !c.reg.isOther),
+    ];
+
+    const placed = [];
+    for (const c of ordered) {
+      const collides = placed.some((p) => Math.abs(c.cx - p.cx) < minPitch);
+      if (collides && !(c.isSelected && placed.length === 0)) continue;
+      let lbl = c.label;
+      let tw = c.tw;
+      if (c.cx - tw * cos40 < 4) {
+        for (let lim = 12; lim >= 7; lim -= 2) {
+          const candLbl = shortenContigLabel(c.reg.chrom, lim);
+          const candTw = meas(candLbl);
+          lbl = candLbl;
+          tw = candTw;
+          if (c.cx - tw * cos40 >= 4) break;
+        }
+      }
+      placed.push({ ...c, label: lbl, tw });
+    }
+    placed.sort((a, b) => a.cx - b.cx);
+    const maxTw = placed.reduce((m, p) => Math.max(m, p.tw), 24);
+    const padBottom = Math.min(82, Math.max(50, Math.ceil(maxTw * sin40 + 18)));
+    return { rotated: true, padBottom, items: placed };
+  }
+
   function renderOverviewToCtx(ctx, w, h, dataset, analysis, state) {
     const pal = themeColors();
     const metricMeta = getMetricMeta(dataset, getOverviewMetricKey(dataset, state));
-    const pad = { l: 48, r: 12, t: 8, b: 22 };
-    const plotW = Math.max(100, w - pad.l - pad.r);
+    const provPad = { l: 48, r: 12 };
+    const plotW = Math.max(100, w - provPad.l - provPad.r);
+    const { regions } = computeManhattanLayout(dataset, analysis, plotW);
+    const peakChromSet = new Set((analysis && analysis.intervals ? analysis.intervals : []).map((iv) => iv.chrom));
+    const xLabelPlan = planOverviewXLabels(regions, provPad.l, plotW, state.selectedChrom, peakChromSet, (txt) => {
+      ctx.font = '500 10px "SF Mono", ui-monospace, monospace';
+      return ctx.measureText(txt).width;
+    });
+    const pad = { l: provPad.l, r: provPad.r, t: 8, b: xLabelPlan.padBottom };
     const plotH = Math.max(50, h - pad.t - pad.b);
 
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = pal.surface;
     ctx.fillRect(0, 0, w, h);
 
-    const { regions } = computeManhattanLayout(dataset, analysis, plotW);
     const yScale = (v) => pad.t + ((metricMeta.yMax - v) / (metricMeta.yMax - metricMeta.yMin)) * plotH;
 
     for (const reg of regions) {
@@ -463,16 +557,43 @@
         }
       }
 
-      ctx.fillStyle = !reg.isOther && reg.chrom === state.selectedChrom ? pal.signal : pal.ink;
-      ctx.font = !reg.isOther && reg.chrom === state.selectedChrom
-        ? '700 10px "SF Mono", ui-monospace, monospace'
-        : '500 10px "SF Mono", ui-monospace, monospace';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      ctx.fillText(reg.chrom, xBase + bw / 2, pad.t + plotH + 4);
     }
 
     drawFourSidedFrame(ctx, pad, plotW, plotH, pal);
+
+    if (!xLabelPlan.rotated) {
+      ctx.textBaseline = "top";
+      for (const it of xLabelPlan.items) {
+        ctx.textAlign = it.align || "center";
+        ctx.fillStyle = it.isSelected ? pal.signal : pal.ink;
+        ctx.font = it.isSelected
+          ? '700 10px "SF Mono", ui-monospace, monospace'
+          : '500 10px "SF Mono", ui-monospace, monospace';
+        ctx.fillText(it.label, it.drawX !== undefined ? it.drawX : it.cx, pad.t + plotH + 4);
+      }
+    } else {
+      const rot = -(40 * Math.PI) / 180;
+      for (const it of xLabelPlan.items) {
+        ctx.strokeStyle = it.isSelected ? pal.signal : pal.borderStrong;
+        ctx.lineWidth = it.isSelected ? 1.4 : 1.0;
+        ctx.beginPath();
+        ctx.moveTo(it.cx, pad.t + plotH);
+        ctx.lineTo(it.cx, pad.t + plotH + 3.5);
+        ctx.stroke();
+
+        ctx.save();
+        ctx.translate(it.cx, pad.t + plotH + 5);
+        ctx.rotate(rot);
+        ctx.textAlign = "right";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = it.isSelected ? pal.signal : pal.ink;
+        ctx.font = it.isSelected
+          ? '700 9.5px "SF Mono", ui-monospace, monospace'
+          : '500 9.5px "SF Mono", ui-monospace, monospace';
+        ctx.fillText(it.label, 0, 0);
+        ctx.restore();
+      }
+    }
 
     return regions.filter((r) => !r.isOther).map((r) => ({
       chrom: r.chrom,
@@ -484,7 +605,13 @@
 
   function drawOverview(canvas, dataset, analysis, state) {
     if (!canvas) return;
-    const { ctx, w, h } = resizeHiDpiCanvas(canvas, 152);
+    const rect = canvas.getBoundingClientRect();
+    const wEst = Math.max(320, Math.round(rect.width || (canvas.parentElement && canvas.parentElement.clientWidth) || 900));
+    const { regions } = computeManhattanLayout(dataset, analysis, Math.max(100, wEst - 60));
+    const peakChromSet = new Set((analysis && analysis.intervals ? analysis.intervals : []).map((iv) => iv.chrom));
+    const xLabelPlan = planOverviewXLabels(regions, 48, Math.max(100, wEst - 60), state && state.selectedChrom, peakChromSet);
+    const cssHeight = xLabelPlan.rotated ? 128 + xLabelPlan.padBottom : 152;
+    const { ctx, w, h } = resizeHiDpiCanvas(canvas, cssHeight);
     canvas._chrRegions = renderOverviewToCtx(ctx, w, h, dataset, analysis, state);
   }
 
@@ -707,11 +834,18 @@
 
   function buildOverviewSvg(dataset, analysis, state) {
     const metricMeta = getMetricMeta(dataset, getOverviewMetricKey(dataset, state));
-    const w = 1200, h = 340;
-    const pad = { l: 68, r: 24, t: 34, b: 48 };
-    const plotW = w - pad.l - pad.r;
-    const plotH = h - pad.t - pad.b;
+    const w = 1200;
+    const padBase = { l: 68, r: 24, t: 34 };
+    const plotW = w - padBase.l - padBase.r;
+    const plotH = 258;
     const { regions } = computeManhattanLayout(dataset, analysis, plotW);
+    const peakChromSet = new Set((analysis && analysis.intervals ? analysis.intervals : []).map((iv) => iv.chrom));
+    const xLabelPlan = planOverviewXLabels(
+      regions, padBase.l, plotW, state && state.selectedChrom, peakChromSet,
+      (t) => String(t).length * 6.6
+    );
+    const pad = { ...padBase, b: xLabelPlan.rotated ? xLabelPlan.padBottom + 10 : 48 };
+    const h = pad.t + plotH + pad.b;
     const yScale = (v) => pad.t + ((metricMeta.yMax - v) / (metricMeta.yMax - metricMeta.yMin)) * plotH;
     const parts = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="background:#ffffff;font-family:'Helvetica Neue',Arial,sans-serif">`,
@@ -781,10 +915,20 @@
       }
     }
     parts.push("</g>");
-    for (const reg of regions) {
-      const xBase = pad.l + reg.x0;
-      const bw = reg.x1 - reg.x0;
-      parts.push(`<text x="${(xBase + bw / 2).toFixed(1)}" y="${pad.t + plotH + 18}" text-anchor="middle" font-size="11" fill="#181d24">${svgEsc(reg.chrom)}</text>`);
+    if (!xLabelPlan.rotated) {
+      for (const it of xLabelPlan.items) {
+        const anchor = it.align === "right" ? "end" : (it.align === "left" ? "start" : "middle");
+        const tx = (it.drawX !== undefined ? it.drawX : it.cx).toFixed(1);
+        parts.push(`<text x="${tx}" y="${pad.t + plotH + 18}" text-anchor="${anchor}" font-size="11" fill="#181d24">${svgEsc(it.label)}</text>`);
+      }
+    } else {
+      for (const it of xLabelPlan.items) {
+        const xStr = it.cx.toFixed(1);
+        const yTick = pad.t + plotH;
+        const yTxt = yTick + 7;
+        parts.push(`<line x1="${xStr}" y1="${yTick}" x2="${xStr}" y2="${yTick + 4}" stroke="#94a3b8" stroke-width="1"/>`);
+        parts.push(`<text x="${xStr}" y="${yTxt}" text-anchor="end" dominant-baseline="hanging" transform="rotate(-40 ${xStr} ${yTxt})" font-size="10" fill="${it.isSelected ? PALETTE.mean : "#181d24"}">${svgEsc(it.label)}</text>`);
+      }
     }
     parts.push(`<rect x="${pad.l}" y="${pad.t}" width="${plotW}" height="${plotH}" fill="none" stroke="#cbd3de"/></svg>`);
     return parts.join("\n");
@@ -879,6 +1023,8 @@
     PALETTE,
     getMetricMeta,
     getActiveTracks,
+    shortenContigLabel,
+    planOverviewXLabels,
     drawOverview,
     drawChrExplorer,
     buildOverviewSvg,

@@ -55,10 +55,10 @@ AA3 = {
 _GTF_ATTR_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_.-]*)\s+(?:"([^"]*)"|([^;\s"]+))')
 _GFF3_ATTR_START_RE = re.compile(r'^\s*[A-Za-z_][A-Za-z0-9_.-]*=')
 _GTF_ATTR_START_RE = re.compile(r'^\s*[A-Za-z_][A-Za-z0-9_.-]*\s+"')
-_GENE_FTYPES = frozenset({'gene', 'ncrna_gene', 'pseudogene'})
+_GENE_FTYPES = frozenset({'gene', 'ncrna_gene', 'pseudogene', 'protein_coding_gene', 'transposable_element_gene'})
 _TX_FTYPES = frozenset({
     'mrna', 'transcript', 'lnc_rna', 'ncrna', 'trna', 'rrna',
-    'snorna', 'snrna', 'mirna', 'primary_transcript', 'pseudogenic_transcript',
+    'snorna', 'snrna', 'mirna', 'primary_transcript', 'pseudogenic_transcript', 'mrna_te_gene',
 })
 
 
@@ -375,7 +375,7 @@ class VariantAnnotator:
                 cols = line.rstrip('\r\n').split('\t')
                 if len(cols) < 9:
                     continue
-                chrom, _, ftype, start_s, end_s, _, strand, phase_s, attr_s = cols
+                chrom, _, ftype, start_s, end_s, _, strand, phase_s, attr_s = cols[:9]
                 self.gff_chroms.add(chrom)
                 start, end = int(start_s), int(end_s)
                 line_is_gtf = _is_gtf_attr_line(attr_s, default_is_gtf)
@@ -434,6 +434,8 @@ class VariantAnnotator:
                                 chrom, tid, tx_gid, tx_gname, strand, start, end
                             )
                         tx = transcripts[tid]
+                        if tx.strand not in ('+', '-') and strand in ('+', '-'):
+                            tx.strand = strand
                         if gid and tx.gene_id == tx.tx_id and tid != gid:
                             tx.gene_id = gid
                             tx.gene_name = genes.get(gid, {}).get('name') or gname or gid
@@ -486,6 +488,23 @@ class VariantAnnotator:
                     b_end = max(0, (tx.end + UPSTREAM_DIST) // self.BIN_SIZE)
                     for b in range(b_start, b_end + 1):
                         bins[tx.chrom][b].append(tx)
+
+        self.loaded_transcripts = len(transcripts)
+        self.loaded_coding_transcripts = sum(1 for tx in transcripts.values() if tx.cds_list)
+        if self.loaded_transcripts == 0:
+            sys.stderr.write(
+                '!!WARNING!! No transcripts or exon/CDS features were loaded from GFF/GTF "{}". '
+                'Check tab-delimited format and Parent/transcript_id attributes.\n'.format(
+                    os.path.basename(gff_path)
+                )
+            )
+        elif self.loaded_coding_transcripts == 0:
+            sys.stderr.write(
+                '!!WARNING!! No coding CDS features were loaded from GFF/GTF "{}". '
+                'Variants will not receive coding effects.\n'.format(
+                    os.path.basename(gff_path)
+                )
+            )
 
         if self.gff_chroms and self.fasta_chroms and self.gff_chroms.isdisjoint(self.fasta_chroms):
             gff_sample = ', '.join(sorted(self.gff_chroms)[:5])
@@ -894,6 +913,8 @@ class VariantAnnotator:
         if isinstance(stats_out, dict):
             stats_out['ref_checked'] = int(ref_checked)
             stats_out['ref_mismatches'] = int(ref_mismatches)
+            stats_out['loaded_transcripts'] = int(getattr(self, 'loaded_transcripts', 0))
+            stats_out['loaded_coding_transcripts'] = int(getattr(self, 'loaded_coding_transcripts', 0))
 
         if has_bgzip and out_vcf_gz.endswith('.gz'):
             sbp.run(['bgzip', '-f', plain_out], check=True)

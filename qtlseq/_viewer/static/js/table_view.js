@@ -42,11 +42,9 @@
   }
 
   function isVariantSig(v, dataset, level) {
-    const two = isTwoSided(dataset);
+    const two = isQtl(dataset);
     const val = two ? Math.abs(variantMetricVal(v, dataset)) : variantMetricVal(v, dataset);
-    const th = level === "p99"
-      ? (two ? Math.abs(v.p99) : v.p99)
-      : (two ? Math.abs(v.p95) : v.p95);
+    const th = level === "p99" ? Math.abs(v.p99) : Math.abs(v.p95);
     return val > th + 1e-12;
   }
 
@@ -85,7 +83,8 @@
   function getVisibleVariants(filtered, dataset, state) {
     const q = (state.search || "").trim().toLowerCase();
     const out = [];
-    const two = isTwoSided(dataset);
+    const two = isQtl(dataset);
+    const impFilter = state.impactFilter || "ALL";
 
     for (let i = 0; i < filtered.length; i++) {
       const v = filtered[i];
@@ -93,6 +92,14 @@
       const isP95 = isVariantSig(v, dataset, "p95");
       if (state.varSig === "p99" && !isP99) continue;
       if (state.varSig === "p95" && !isP95) continue;
+      if (dataset.hasImpact && impFilter !== "ALL") {
+        const imp = v.impact || "MODIFIER";
+        if (impFilter === "HIGH_MOD") {
+          if (imp !== "HIGH" && imp !== "MODERATE") continue;
+        } else if (imp !== impFilter) {
+          continue;
+        }
+      }
       if (state.varTypeFilter && state.varTypeFilter !== "ALL" && v.variant !== state.varTypeFilter) continue;
       if (state.syncZoom && state.zoomRange) {
         if (v.chrom !== state.selectedChrom) continue;

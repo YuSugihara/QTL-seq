@@ -11,29 +11,28 @@
   }
 
   function filterVariants(dataset, opts) {
-    const { minDepth, maxDepth, includeIndels, impactFilter } = opts;
+    const { minDepth, maxDepth, includeIndels } = opts;
     const qtl = isQtlseq(dataset);
     const byChr = new Map();
-    for (const c of dataset.chroms) byChr.set(c, []);
+    const allDepthByChr = new Map();
+    for (const c of dataset.chroms) {
+      byChr.set(c, []);
+      allDepthByChr.set(c, []);
+    }
     const filtered = [];
 
     for (let i = 0; i < dataset.variants.length; i++) {
       const v = dataset.variants[i];
-      if (!includeIndels && v.variant !== "snp") continue;
       if (qtl) {
         if (v.bulk1Depth < minDepth || v.bulk1Depth > maxDepth) continue;
         if (v.bulk2Depth < minDepth || v.bulk2Depth > maxDepth) continue;
       } else {
         if (v.depth < minDepth || v.depth > maxDepth) continue;
       }
-      if (dataset.hasImpact && impactFilter && impactFilter !== "ALL") {
-        const imp = v.impact || "MODIFIER";
-        if (impactFilter === "HIGH_MOD") {
-          if (imp !== "HIGH" && imp !== "MODERATE") continue;
-        } else if (imp !== impactFilter) {
-          continue;
-        }
-      }
+      if (!allDepthByChr.has(v.chrom)) allDepthByChr.set(v.chrom, []);
+      allDepthByChr.get(v.chrom).push(v);
+
+      if (!includeIndels && v.variant !== "snp") continue;
       filtered.push(v);
       if (!byChr.has(v.chrom)) byChr.set(v.chrom, []);
       byChr.get(v.chrom).push(v);
@@ -42,7 +41,10 @@
     for (const arr of byChr.values()) {
       arr.sort((a, b) => a.pos - b.pos);
     }
-    return { filtered, byChr };
+    for (const arr of allDepthByChr.values()) {
+      arr.sort((a, b) => a.pos - b.pos);
+    }
+    return { filtered, byChr, allDepthByChr };
   }
 
   function computeSlidingWindows(dataset, byChr, windowKb, stepKb) {
@@ -166,8 +168,8 @@
     return { windowsByChr, allWindows };
   }
 
-  function detectCandidateIntervals(dataset, windowsByChr, byChr, filtered) {
-    const twoSided = isTwoSided(dataset);
+  function detectCandidateIntervals(dataset, windowsByChr, byChr, filtered, allDepthByChr) {
+    const twoSidedCall = isQtlseq(dataset);
     const totalCount = filtered ? filtered.length : dataset.variants.length;
     const minWinVariants = totalCount >= 20 ? 3 : 1;
     const intervals = [];
@@ -175,6 +177,7 @@
     for (const chrom of dataset.chroms) {
       const wins = windowsByChr.get(chrom) || [];
       const vars = byChr.get(chrom) || [];
+      const allVars = (allDepthByChr && allDepthByChr.get(chrom)) || vars;
       const maxVarPos = vars.length ? vars[vars.length - 1].pos : Infinity;
       const chrLimit = (dataset.chromLengths && dataset.chromLengths[chrom]) || maxVarPos;
       let cur = null;
@@ -184,9 +187,9 @@
           if (cur) { intervals.push(cur); cur = null; }
           continue;
         }
-        const metric = twoSided ? Math.abs(w.meanIdx) : w.meanIdx;
-        const th95 = twoSided ? Math.abs(w.meanP95) : w.meanP95;
-        const th99 = twoSided ? Math.abs(w.meanP99) : w.meanP99;
+        const metric = twoSidedCall ? Math.abs(w.meanIdx) : w.meanIdx;
+        const th95 = Math.abs(w.meanP95);
+        const th99 = Math.abs(w.meanP99);
         const isP95 = metric > th95 + 1e-12;
         const isP99 = metric > th99 + 1e-12;
         const wEnd = chrLimit >= w.start ? Math.min(w.end, chrLimit) : w.end;
@@ -233,11 +236,15 @@
           if (v.pos < iv.start) continue;
           if (v.pos > iv.end) break;
           const rawVal = isQtlseq(dataset) ? v.delta : v.snpIndex;
-          const val = twoSided ? Math.abs(rawVal) : rawVal;
-          const c99 = twoSided ? Math.abs(v.p99) : v.p99;
-          const c95 = twoSided ? Math.abs(v.p95) : v.p95;
+          const val = twoSidedCall ? Math.abs(rawVal) : rawVal;
+          const c99 = Math.abs(v.p99);
+          const c95 = Math.abs(v.p95);
           if (val > c99 + 1e-12) p99Snps++;
           if (val > c95 + 1e-12) p95Snps++;
+        }
+        for (const v of allVars) {
+          if (v.pos < iv.start) continue;
+          if (v.pos > iv.end) break;
           if (v.impact === "HIGH" || v.impact === "MODERATE") highMod++;
         }
         iv.p99Snps = p99Snps;
@@ -252,10 +259,10 @@
   }
 
   function runAnalysis(dataset, opts) {
-    const { filtered, byChr } = filterVariants(dataset, opts);
+    const { filtered, byChr, allDepthByChr } = filterVariants(dataset, opts);
     const { windowsByChr, allWindows } = computeSlidingWindows(dataset, byChr, opts.windowKb, opts.stepKb);
-    const intervals = detectCandidateIntervals(dataset, windowsByChr, byChr, filtered);
-    return { filtered, byChr, windowsByChr, allWindows, intervals };
+    const intervals = detectCandidateIntervals(dataset, windowsByChr, byChr, filtered, allDepthByChr);
+    return { filtered, byChr, allDepthByChr, windowsByChr, allWindows, intervals };
   }
 
   root.SNPindexViewer = root.SNPindexViewer || {};

@@ -240,8 +240,10 @@ def scan_vcf_depth_stats(vcf_path, has_parent2=False, max_samples=MAX_QC_SAMPLES
     gt_pos = ad_pos = None
     last_fmt = None
 
+    snp_p1, snp_p2, snp_b1, snp_b2 = [], [], [], []
     info_p1, info_p2, info_b1, info_b2 = [], [], [], []
     all_p1, all_p2, all_b1, all_b2 = [], [], [], []
+    seen_snp = 0
     seen_info = 0
     seen_all = 0
 
@@ -297,24 +299,36 @@ def scan_vcf_depth_stats(vcf_path, has_parent2=False, max_samples=MAX_QC_SAMPLES
                 )
                 if rec['type'] == 'keep' and p1_dp is not None and (not has_parent2 or p2_dp is not None):
                     seen_info += 1
+                    b1_kdp = rec['bulk1_ref_AD'] + rec['bulk1_alt_AD']
+                    b2_kdp = rec['bulk2_ref_AD'] + rec['bulk2_alt_AD']
                     _append_qc_cap(info_p1, p1_dp, seen_info)
-                    _append_qc_cap(info_b1, rec['bulk1_ref_AD'] + rec['bulk1_alt_AD'], seen_info)
-                    _append_qc_cap(info_b2, rec['bulk2_ref_AD'] + rec['bulk2_alt_AD'], seen_info)
+                    _append_qc_cap(info_b1, b1_kdp, seen_info)
+                    _append_qc_cap(info_b2, b2_kdp, seen_info)
                     if has_parent2:
                         _append_qc_cap(info_p2, p2_dp, seen_info)
+                    if len(cols[3]) == 1 and len(cols[4]) == 1:
+                        seen_snp += 1
+                        _append_qc_cap(snp_p1, p1_dp, seen_snp)
+                        _append_qc_cap(snp_b1, b1_kdp, seen_snp)
+                        _append_qc_cap(snp_b2, b2_kdp, seen_snp)
+                        if has_parent2:
+                            _append_qc_cap(snp_p2, p2_dp, seen_snp)
     except OSError:
         return {}
 
-    use_info = seen_info >= 20
+    if seen_snp >= 20:
+        p1_vals, p2_vals, b1_vals, b2_vals = snp_p1, snp_p2, snp_b1, snp_b2
+    elif seen_info >= 20:
+        p1_vals, p2_vals, b1_vals, b2_vals = info_p1, info_p2, info_b1, info_b2
+    else:
+        p1_vals, p2_vals, b1_vals, b2_vals = all_p1, all_p2, all_b1, all_b2
     out = {
-        'parent': _summarize_vals(info_p1 if use_info else all_p1),
-        'bulk1': _summarize_vals(info_b1 if use_info else all_b1),
-        'bulk2': _summarize_vals(info_b2 if use_info else all_b2),
+        'parent': _summarize_vals(p1_vals),
+        'bulk1': _summarize_vals(b1_vals),
+        'bulk2': _summarize_vals(b2_vals),
     }
-    if has_parent2:
-        p2_vals = info_p2 if use_info else all_p2
-        if p2_vals:
-            out['parent2'] = _summarize_vals(p2_vals)
+    if has_parent2 and p2_vals:
+        out['parent2'] = _summarize_vals(p2_vals)
     return {k: v for k, v in out.items() if v}
 
 
@@ -335,7 +349,8 @@ def resolve_depth_bounds(requested_min, requested_max, depth_stats, no_auto_para
         min_med = min(medians)
         max_med = max(medians)
         max_p99 = max(p99s) if p99s else (max(p95s) if p95s else max_med)
-        rec_min = max(3, min(8, _round_half_up(min_med * 0.5)))
+        # Floor at 5: D <= 4 yields p99=1.0 for F2/Fn/RIL and inflates sliding-window thresholds.
+        rec_min = max(5, min(8, _round_half_up(min_med * 0.5)))
         rec_max = max(50, _round_half_up(max(max_med * 3.0, max_p99 * 1.5)))
     else:
         min_med = max_med = max_p99 = None
