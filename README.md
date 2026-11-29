@@ -267,7 +267,7 @@ Inside `OUT_DIR` (identical result structure for both `qtlseq` and `qtlplot`):
 ## Interactive Viewer
 Every `qtlseq` / `qtlplot` run automatically creates a self-contained offline **`OUT_DIR/report.html`** — open it directly in any browser without internet access or GitHub Pages to filter `HIGH`/`MODERATE` candidate variants, zoom into QTL intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures (pass `--no-html-report` to skip):
 
-[![QTL-seq interactive demo in SNPindexViewer](https://raw.githubusercontent.com/YuSugihara/SNPindexViewer/main/assets/demo_qtlseq.gif?v=c04458e)](https://yusugihara.github.io/SNPindexViewer/)
+[![QTL-seq interactive demo in SNPindexViewer](https://raw.githubusercontent.com/YuSugihara/SNPindexViewer/main/assets/demo_qtlseq.gif?v=1db31a7)](https://yusugihara.github.io/SNPindexViewer/)
 
 You can also inspect any existing `OUT_DIR` (or `tables/` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly on the web with zero server uploads via GitHub Pages or the standalone viewer repository:
 - GitHub Pages web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
