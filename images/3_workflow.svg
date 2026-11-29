@@ -73,7 +73,7 @@
     <!-- Row 4: Annotation & Statistics -->
     <rect x="24" y="306" width="318" height="46" rx="2" fill="#FFFFFF" stroke="#22272E" stroke-width="1.2"/>
     <text x="183" y="325" text-anchor="middle" font-size="12" font-weight="600" fill="#111111">Annotation &amp; ΔSNP-index</text>
-    <text x="183" y="341" text-anchor="middle" font-size="10.5" fill="#4B5563">GFF3/GTF (optional) · null simulation</text>
+    <text x="183" y="341" text-anchor="middle" font-size="10.5" fill="#4B5563">GFF3/GTF (optional) · null thresholds</text>
 
     <line x1="183" y1="352" x2="183" y2="366" stroke="#22272E" stroke-width="1.3" marker-end="url(#arrow-dark)"/>
 
