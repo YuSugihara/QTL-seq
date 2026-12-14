@@ -1,0 +1,203 @@
+# Exact Null Thresholds Without Simulation in MutMap and QTL-seq v3
+
+Previously, MutMap and QTL-seq estimated `p95` and `p99` significance cutoffs by simulating 10,000 random experiments at every observed sequencing depth. Starting in **v3.0.0**, both pipelines replace random simulation with an **exact discrete probability calculation** (`--null-method exact`, the default).
+
+This guide explains how the calculation works without assuming a background in theoretical statistics, shows why it matches the old simulation model while eliminating random-seed variation, and summarizes practical design lessons for planning and interpreting BSA-seq experiments.
+
+**Contents**
+1. [Why MutMap and QTL-seq Need a Null Distribution (and How Exact Calculation Works)](#1-why-mutmap-and-qtl-seq-need-a-null-distribution-and-how-exact-calculation-works)
+2. [Does Exact Calculation Match the Old Simulation?](#2-does-exact-calculation-match-the-old-simulation)
+3. [Three Practical Pitfalls Exposed by Exact Calculation](#3-three-practical-pitfalls-exposed-by-exact-calculation)
+4. [Experimental Design Guide: Bulk Size vs. Read Depth](#4-experimental-design-guide-bulk-size-vs-read-depth)
+5. [Validation on Real Rice Whole-Genome Data](#5-validation-on-real-rice-whole-genome-data)
+6. [Scope, Caveats, and Relation to Prior Work](#6-scope-caveats-and-relation-to-prior-work)
+7. [References](#7-references)
+
+> [!NOTE]
+> **Key takeaways:**
+> - **Same statistical model, zero random jitter:** Exact calculation evaluates the exact same two-stage sampling model and VCF variant filters used previously, without random-number seeds.
+> - **Faster null computation:** On real rice sequencing depth sets, single-thread threshold calculation takes **0.81 ms** for MutMap (`68.5×` faster than vectorized 10,000-run simulation) and **8.71 ms** for QTL-seq $\text{F}_6$ (`175.3×` faster).
+> - **Three biases fixed automatically:** Strict inequality calling (`>`), polymorphic conditioning in backcrosses (`BC`), and seed stability at low read depth.
+
+---
+
+## 1. Why MutMap and QTL-seq Need a Null Distribution (and How Exact Calculation Works)
+
+### Two coin-flip steps happen before every SNP-index
+
+At any SNP that is **unlinked** to the trait of interest (the null hypothesis, $H_0$), mutant alleles should be present at a known theoretical frequency. In a standard $\text{F}_2$ population, for example, genotypes segregate `AA : Aa : aa = 1 : 2 : 1`, so the mutant allele frequency `a` averages `0.50`.
+
+In real data, however, an unlinked SNP rarely has an observed `SNP-index = 0.50` because two separate sampling steps add noise (**Fig. 1A**):
+
+1. **Stage 1 (Plant sampling):** You only pool a finite number of plants ($N$), such as $N = 20$ plants ($40$ chromosomes). Even before sequencing, the DNA pool itself can easily carry `40%` or `65%` mutant alleles instead of `50%`.
+2. **Stage 2 (Read sampling):** You sequence that DNA pool to a finite read depth ($D$), such as $D = 10\times$ or $30\times$. Drawing a small sample of reads from the pool adds a second layer of binomial noise, yielding `SNP-index = X / D`.
+
+Earlier pipelines simulated Stage 1 and Stage 2 **10,000 times** with random numbers (`--null-method sim`) to estimate the 95% (`p95`) and 99% (`p99`) background cutoffs. In v3, we evaluate the exact discrete probability mass function (PMF) directly by adding and multiplying the exact binomial weights.
+
+### A worked example you can check by hand (`F2, 2 plants, 4× depth`)
+
+Suppose you pool just $N = 2$ $\text{F}_2$ plants ($2N = 4$ chromosomes) and sequence to depth $D = 4\times$:
+
+- **Stage 1:** The number of mutant alleles $K \in \{0, 1, 2, 3, 4\}$ in the pool follows $\text{Binomial}(4, 0.5)$, giving pool probabilities `[6.25%, 25.00%, 37.50%, 25.00%, 6.25%]` (`f = 0, 0.25, 0.50, 0.75, 1.00`).
+- **Stage 2:** What is the chance that all 4 sequencing reads carry the mutant allele (`SNP-index = 1.00`) by pure chance? You weight $f^4$ across those five pool states:
+
+$$\Pr(X = 4) = 0.0625(0^4) + 0.25(0.25^4) + 0.375(0.50^4) + 0.25(0.75^4) + 0.0625(1^4) = \mathbf{16.60\%}$$
+
+Doing the same arithmetic for $X = 0, 1, 2, 3$ gives the complete exact distribution `[16.60%, 21.09%, 24.61%, 21.09%, 16.60%]`. In general form, the marginal read-count probability $q(x)$ at depth $D$ is:
+
+$$f_k = \frac{k}{2N}, \qquad q(x) = \sum_{k=0}^{2N} \Pr(K = k) \, \binom{D}{x} f_k^x (1 - f_k)^{D - x}$$
+
+where $f_k = 0$ puts weight only on $x = 0$ and $f_k = 1$ puts weight only on $x = D$. Mathematically, this is the exact infinite-replicate limit ($N_{\text{rep}} \to \infty$) of the traditional Monte Carlo simulation, with zero sampling noise.
+
+### Accounting for population structure (`F2`, `Fn`, `RIL`, and `BC`)
+
+Stage 1 depends on how the mapping population was generated:
+
+- **$\text{F}_2$ population:** `K` mutant alleles among $2N$ chromosomes follow $\text{Binomial}(2N, 0.5)$.
+- **Selfed generations ($\text{F}_n$) and RILs:** After $n - 1$ selfing generations from $\text{F}_1$, heterozygosity drops to $h = 2^{-(n-1)}$, leaving single-plant genotype probabilities `[(1 - h)/2, h, (1 - h)/2]` for `0`, `1`, and `2` mutant alleles (`AA`, `Aa`, `aa`). We compute the exact $N$-plant allele distribution via binary-exponentiation discrete convolution. In fully inbred RILs ($h \to 0$), every plant carries either `0` or `2` mutant alleles, so $K$ takes only even integers and bulk allele-frequency variance doubles relative to $\text{F}_2$.
+- **Backcross ($\text{BC}_k$) population:** Repeatedly backcrossing to the reference parent (`AA`, coded with `-F` $= k + 1$) eliminates `aa` plants and produces heterozygous carriers (`Aa`) at rate $2^{-k}$. Thus the carrier count $K \in \{0, \dots, N\}$ follows $\text{Binomial}(N, 2^{-k})$ with realized frequency $f_k = k / (2N)$.
+
+| Population | Genotype ratio (`AA : Aa : aa`) | Expected ALT freq. ($E[f]$) | Plant-pool variance ($\text{Var}(f)$) |
+| :--- | :---: | :---: | :---: |
+| $\text{F}_2$ | `0.2500 : 0.5000 : 0.2500` | `0.5000` | $\frac{1}{8N}$ |
+| $\text{F}_3$ | `0.3750 : 0.2500 : 0.3750` | `0.5000` | $\frac{3}{16N}$ |
+| $\text{F}_6$ | `0.4844 : 0.0313 : 0.4844` | `0.5000` | $\frac{31}{128N}$ |
+| Complete RIL ($h = 0$) | `0.5000 : 0.0000 : 0.5000` | `0.5000` | $\frac{1}{4N}$ ($2\times\ \text{F}_2$) |
+| $\text{BC}_1$ | `0.5000 : 0.5000 : 0.0000` | `0.2500` | $\frac{1}{16N}$ |
+| $\text{BC}_2$ | `0.7500 : 0.2500 : 0.0000` | `0.1250` | $\frac{3}{64N}$ |
+| $\text{BC}_3$ | `0.8750 : 0.1250 : 0.0000` | `0.0625` | $\frac{7}{256N}$ |
+
+### Two-bulk probability grids and matching VCF filters
+
+In two-bulk designs (**QTL-seq** and **MutMap+**), the two pools are independent under $H_0$, so their read-count distributions combine into a $(D_1 + 1) \times (D_2 + 1)$ probability grid $J(x_1, x_2) = q_1(x_1) q_2(x_2)$ over $|\Delta\text{SNP-index}| = |s_2 - s_1|$. Before computing quantiles, we mask out exactly the same outcomes that variant calling discards from the real VCF, then renormalize the surviving cells to sum to 1:
+
+1. **Polymorphic sites only:** Drop cells where both bulks are `0` mutant reads or both are `100%` mutant reads (in single-bulk MutMap, drop `x = 0`).
+2. **Minimum SNP-index filter (`--min-SNPindex`, default `0.3`):** Drop cells where neither bulk reaches the minimum SNP-index cutoff (`s1 < m` and `s2 < m`, or `s < m` in MutMap).
+3. **MutMap+ fixed background filter:** Drop cells where both bulks have `SNP-index >= 0.9` (parental fixed background variants, assuming an $\text{M}_2$ heterozygous locus modeled by two $\text{F}_2$ pools).
+
+---
+
+## 2. Does Exact Calculation Match the Old Simulation?
+
+To verify equivalence, we tested the released `mutmap.index` and `qtlseq.index` exact functions against an independent generation-by-generation Mendelian simulator (stepping meiosis across generations without sharing production code):
+
+- **600 randomized parameter sets:** Across MutMap, MutMap+, $\text{QTL-seq }\text{F}_n$ ($\text{F}_2\text{--}\text{F}_{10}$), and $\text{QTL-seq }\text{BC}_k$ ($\text{BC}_1\text{--}\text{BC}_3$) spanning $5\text{--}150\times$ depth, $5\text{--}100$ plants, equal and unequal bulk depths, and $m \in \{0.0, 0.3\}$, exact cutoffs correlate tightly with 10,000-run simulations (`r = 0.99864`, mean absolute error `0.00397` for `p99`; `r = 0.99876`, mean error `0.00262` for `p95`; **Fig. 1B**). Mean bias is essentially zero (`+0.00032` for `p99`, `-0.00009` for `p95`).
+- **Residuals shrink with depth:** Above $40\times$ (`41–150×`), 100.0% of all 200 tested conditions fall within `±0.02` (mean error `0.00247`). Larger scatter at low depth occurs mainly when bulk depths are unequal (`D1 ≠ D2`), where joint grids have sparse probability pockets.
+- **Full distribution convergence:** For an $\text{F}_2$ pool ($N = 20$, $D = 30\times$, unfiltered), every bin matches a 10,000-run simulation closely (`max difference = 0.00363`), and across 20 random seeds, median cumulative error shrinks from `0.02125` (`1,000` runs) to `0.00645` (`10,000`), `0.00187` (`100,000`), and `0.00052` (`1,000,000`), tracking $1 / \sqrt{\text{runs}}$ Monte Carlo convergence.
+
+![Two-stage null sampling model and concordance across 600 randomized scenarios](images/fig1_method_and_validation.png)
+_Figure 1. Exact two-stage null calculation reproduces 10,000-run Mendelian simulation without random noise. (A) Two sequential sampling steps generate background variation at unlinked sites: sampling $N$ plants into a pool (Stage 1) and sampling $D$ sequencing reads from that pool (Stage 2). Exact v3 sums across all pool and read states directly. (B) Comparison of exact vs. 10,000-run simulated `p95` and `p99` cutoffs across 600 randomized parameter sets spanning MutMap, MutMap+, $\text{QTL-seq }\text{F}_n$, and $\text{QTL-seq }\text{BC}_k$ ($5\text{--}150\times$ depth, $5\text{--}100$ plants)._
+
+Because exact calculation operates directly on integer counts rather than sampling millions of random numbers, cold-cache single-thread threshold computation drops from seconds to milliseconds:
+
+| Workload | Exact calculation | Vectorized sim (10k runs) | Sequential sim (10k runs) | Speedup (vs. Vec / vs. Seq) |
+| :--- | :---: | :---: | :---: | :---: |
+| Rice MutMap (`26` depths) | `0.81 ms` | `55.16 ms` | `69.51 ms` | `68.5×` / `86.3×` |
+| Rice QTL-seq $\text{F}_6$ (`350` depth pairs) | `8.71 ms` | `1,526.29 ms` | `4,775.23 ms` | `175.3×` / `548.4×` |
+| Synthetic grid `10–200×` (`400` pairs) | `137.55 ms` | `1,928.62 ms` | `5,290.25 ms` | `14.0×` / `38.5×` |
+
+*(Benchmarks measure only the null-threshold calculation step, excluding alignment and variant calling.)*
+
+---
+
+## 3. Three Practical Pitfalls Exposed by Exact Calculation
+
+Exact discrete analysis uncovered three edge-case pitfalls that can distort false-positive rates or reproducibility in real BSA-seq pipelines.
+
+### Pitfall 1: Inclusive (`>=`) vs. strict (`>`) cutoff comparison
+
+Unlike continuous statistics, `SNP-index = X / D` sits on discrete steps where a single value holds substantial probability mass. At depth $D = 5\times$ ($\text{F}_2$, $N = 20$, $m = 0.3$), only four mutant-filtered states exist:
+
+| Observed SNP-index | Exact null probability | Cumulative probability | Called under `>= 0.80`? | Called under `> 0.80`? |
+| :---: | :---: | :---: | :---: | :---: |
+| `0.40` (2/5) | `37.30%` | `37.30%` | No | No |
+| `0.60` (3/5) | `37.30%` | `74.60%` | No | No |
+| **`0.80` (4/5)** | **`20.46%`** | **`95.07%` (`p95 = 0.80`)** | **Yes** | **No** |
+| `1.00` (5/5) | `4.93%` | `100.00%` | **Yes** | **Yes** |
+
+Because `p95` is defined as the smallest value where cumulative probability reaches at least `95%`, comparing with `>= p95` sweeps all `20.46%` mass sitting on `0.80` into the significant tail, inflating false positives to **`25.4%`** instead of `5%`. At $D = 10\times$, `>= p95` yields `8.28%` false positives versus `2.11%` under strict `> p95`; at $D = 15\times$, `10.16%` versus `3.98%`. (Earlier MutMap v2.4.0 and QTL-seq v2.2.9 threshold tables used `>=`, whereas `QTLseqr` uses `>`. MutMap/QTL-seq v3 standardizes on strict `>` everywhere.)
+
+### Pitfall 2: Unfiltered null distributions in backcrosses (`BC`)
+
+In advanced backcross populations, most unlinked loci carry few mutant alleles, so many sites appear monomorphic in low-depth sequencing and are filtered out of the VCF. At $D = 10\times$ ($N = 20$ plants per bulk, $m = 0.0$), leaving those unseen zero-difference cells inside the null reference lowers `p95` in $\text{BC}_3$ and inflates the false-positive rate on kept polymorphic sites to **`6.33%`**, versus **`1.20%`** when monomorphic cells are masked identically to the VCF:
+
+| Population (`10×`, `20 plants`) | Monomorphic null fraction | Unmasked `p95` (FP rate) | Masked `p95` (FP rate) |
+| :---: | :---: | :---: | :---: |
+| $\text{BC}_1$ | `0.51%` | `0.40` (`2.87%`) | `0.40` (`2.87%`) |
+| $\text{BC}_2$ | `8.96%` | `0.30` (`3.56%`) | `0.30` (`3.56%`) |
+| **$\text{BC}_3$** | **`31.36%`** | **`0.20` (`6.33%`)** | **`0.30` (`1.20%`)** |
+
+### Pitfall 3: Random-seed step jumps at low depth
+
+When exact cumulative probability lands just above `95%` or `99%`, minor Monte Carlo sampling error shifts the discrete threshold by one full read step (`1 / D`). For example, in $\text{F}_2$ ($N = 15$ plants, $D = 20\times$, unfiltered), exact `CDF(0.80) = 99.06%`, setting `p99 = 0.80`, whereas a 10,000-run simulation (`seed = 2`) yielded `CDF(0.80) = 98.91%` and jumped a full `0.05` step to `p99 = 0.85`. On real low-depth sequencing data, this same boundary instability shifts sliding-window cutoffs across runs (see the `-0.10` dip at `5×` sites in **Fig. 3C**). Exact calculation removes random seed jumps altogether.
+
+---
+
+## 4. Experimental Design Guide: Bulk Size vs. Read Depth
+
+Exact variance decomposition clarifies why deeper sequencing yields diminishing returns once read noise drops below biological pool noise (**Fig. 2**). For any symmetric selfing generation $\text{F}_n$ with heterozygosity $h = 2^{-(n-1)}$, total variance of single-bulk $\text{SNP-index} = S$ splits into two additive terms:
+
+$$\text{Var}(S) = \underbrace{\frac{1 - h}{4N}}_{\text{Stage 1: plant sampling}} + \underbrace{\frac{\frac{1}{4} - \frac{1 - h}{4N}}{D}}_{\text{Stage 2: read sampling}}$$
+
+Equating both terms yields a simple rule of thumb for the **crossover depth $D^*$** where plant-pool noise and read noise each contribute `50%`:
+
+$$D^* = \frac{N}{1 - h} - 1$$
+
+- **In $\text{F}_2$ ($h = 0.5$) with 20 plants:** $D^* = 39\times$ (**Fig. 2A**). By $30\times$, plant sampling already accounts for `43%` of total variance; raising depth from `30×` to `1,000×` lowers exact `p99` only from `0.767` to `0.686`. Increasing bulk size $N$ is required to push background thresholds lower.
+- **In complete RILs ($h = 0$) with 20 plants:** Stage 1 variance doubles, so plant sampling hits `50%` at half the depth ($D^* = 19\times$) and reaches `84%` by `100×`. Accordingly, two-bulk $|\Delta\text{SNP-index}|$ cutoffs at fixed depth ($D = 30\times$, $N = 20$, $m = 0.0$) increase from `0.433` ($\text{F}_2$) to `0.500` (RIL), while lower donor allele frequencies in backcrosses yield tighter cutoffs (`0.333` in $\text{BC}_1$, `0.233` in $\text{BC}_3$; **Fig. 2B**).
+
+![Experimental design curves showing threshold plateaus by bulk size and population differences](images/fig2_experimental_design.png)
+_Figure 2. Bulk size and population generation constrain null thresholds. (A) Exact `99%` cutoffs in single-bulk $\text{F}_2$ (unfiltered) level off at a floor determined by bulk size (`10–100` plants); the open circle highlights `39×` (`p99 = 0.744`), where plant sampling reaches `50%` of total variance for `20` plants. (B) Two-bulk exact `99%` cutoffs (`20` plants per bulk, `m = 0.0`, polymorphic-conditioned) across `RIL (inbred)`, $\text{F}_2$, $\text{BC}_1$, and $\text{BC}_3$. Late selfing generations ($\text{F}_6$) closely track complete RILs (values in lookup table below)._
+
+### Breeder's quick-reference lookup table (`p95 / p99`, exact)
+
+| Design (filter cutoff) | Plants / bulk | $10\times$ | $20\times$ | $30\times$ | $50\times$ | $100\times$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Single-bulk $\text{F}_2$ ($m = 0.3$) | `10` | `0.800 / 0.900` | `0.750 / 0.850` | `0.733 / 0.833` | `0.720 / 0.800` | `0.700 / 0.780` |
+| Single-bulk $\text{F}_2$ ($m = 0.3$) | `20` | `0.800 / 0.900` | `0.750 / 0.800` | `0.700 / 0.767` | `0.680 / 0.740` | `0.650 / 0.710` |
+| Single-bulk $\text{F}_2$ ($m = 0.3$) | `50` | `0.800 / 0.900` | `0.700 / 0.800` | `0.667 / 0.733` | `0.640 / 0.700` | `0.620 / 0.660` |
+| Single-bulk $\text{F}_2$ ($m = 0.3$) | `100` | `0.800 / 0.900` | `0.700 / 0.750` | `0.667 / 0.733` | `0.620 / 0.680` | `0.600 / 0.640` |
+| Two-bulk $\text{F}_2$ ($m = 0.3$) | `20` | `0.500 / 0.600` | `0.350 / 0.500` | `0.333 / 0.433` | `0.300 / 0.380` | `0.260 / 0.340` |
+| Two-bulk $\text{F}_3$ ($m = 0.3$) | `20` | `0.500 / 0.600` | `0.400 / 0.500` | `0.367 / 0.467` | `0.320 / 0.420` | `0.300 / 0.390` |
+| Two-bulk $\text{F}_6$ ($m = 0.3$) | `20` | `0.500 / 0.700` | `0.450 / 0.550` | `0.400 / 0.500` | `0.360 / 0.460` | `0.330 / 0.430` |
+| Two-bulk RIL ($m = 0.3$) | `20` | `0.500 / 0.700` | `0.450 / 0.550` | `0.400 / 0.500` | `0.360 / 0.480` | `0.340 / 0.440` |
+| Two-bulk $\text{BC}_1$ ($m = 0.0$) | `20` | `0.400 / 0.500` | `0.300 / 0.400` | `0.267 / 0.333` | `0.220 / 0.300` | `0.200 / 0.260` |
+| Two-bulk $\text{BC}_3$ ($m = 0.0$) | `20` | `0.300 / 0.400` | `0.200 / 0.250` | `0.167 / 0.233` | `0.140 / 0.200` | `0.120 / 0.170` |
+
+---
+
+## 5. Validation on Real Rice Whole-Genome Data
+
+We evaluated exact vs. 20-seed simulation thresholds (`10,000` runs per seed) under identical sliding-window smoothing on two published rice datasets (**Fig. 3**):
+
+1. **Rice MutMap (`Hit1917-pl1`, Chr 10, `89` SNPs, median depth `10×`, `2 Mb` window / `100 kb` step):**  
+   Exact thresholds cleanly recovered the causal *CAO* locus at `22.48 Mb` (`15` windows above `p95`, `4` above `p99`; **Fig. 3A**). Notice the **`-0.10` dip** around `6.75 Mb` in **Fig. 3C**: at $5\times$ depth (`7` SNPs on Chr 10), exact `CDF(0.80) = 95.065%` sits just above `95%`, so `4` of the `20` random seeds dipped below `95%` and jumped `p95` from `0.80` to `1.00` (`+0.20`). Averaged inside a sparse 2-SNP window, that single-site jump shifted the window `p95` curve by `-0.10` and flipped the significance call on a boundary window at `20.80 Mb` adjacent to *CAO*.
+2. **Rice QTL-seq $\text{F}_6$ (`Nortai × Hitomebore`, Chr 6, `2,401` SNPs, median depths `10×` / `9×`, `1 Mb` window / `50 kb` step):**  
+   Exact cutoffs cleanly isolated the chromosome 6 blast resistance QTL peak (`63` `p95` windows, `42` `p99` windows; **Fig. 3B**). Across 20 simulation seeds over the `566` valid windows, simulated `p99` cutoffs drifted by up to `0.0625` (`0.0264` at `p95`; **Fig. 3D**), flipping `1` boundary window at `p99`. Exact PMFs eliminate these seed-dependent discrepancies completely.
+
+![Real rice whole-genome validation on MutMap Chr 10 and QTL-seq F6 Chr 6](images/fig3_real_rice_validation.png)
+_Figure 3. Validation on real rice whole-genome sequencing datasets across 20 random simulation seeds. (A) Rice MutMap profile on chromosome 10 (`Hit1917-pl1`), recovering the causal *CAO* gene (`22.48 Mb`). (B) Rice QTL-seq $\text{F}_6$ profile on chromosome 6 (`Nortai × Hitomebore`), recovering the blast resistance QTL peak. (C, D) Window-level cutoff differences (`Exact − Sim`) across 20 seeds along chromosome 10 (C) and chromosome 6 (D), showing the `-0.10` step jump caused by `5×` depth SNPs at `p95` and the boundary windows whose significance flipped with seed choice._
+
+---
+
+## 6. Scope, Caveats, and Relation to Prior Work
+
+- **Window-averaged thresholds:** Following standard MutMap and QTL-seq conventions (Abe *et al.* 2012, Takagi *et al.* 2013), `mean_p95` and `mean_p99` curves average per-site exact cutoffs within each sliding window. They do not model linkage disequilibrium between adjacent markers or apply genome-wide multiple-testing corrections (a practical caveat on highly fragmented assemblies with thousands of short contigs).
+- **Null-only experimental design:** The variance breakdown in Section 4 models background noise under $H_0$; power optimization for linked minor QTLs also depends on QTL effect size, recombination rate, and selection intensity under $H_1$ (Huang *et al.* 2022).
+- **Relation to prior BSA-seq theory:** Earlier statistical studies introduced smoothed $G'$-statistics (Magwene *et al.* 2011), block regression mapping (BRM; Huang *et al.* 2020), Fisher's exact tests (Zhang and Panthee 2020), and simulation-based optimization (James *et al.* 2013, Huang *et al.* 2022). Rather than replacing SNP-index with a different test statistic, v3 preserves the filter-conditioned SNP-index / $\Delta\text{SNP-index}$ framework used across empirical crop studies and makes its exact discrete thresholds deterministic on real sequencing data.
+- **Usage:** MutMap v3.0.0 and QTL-seq v3.0.0 use `--null-method exact` by default (pass `--null-method sim` for the vectorized Monte Carlo fallback).
+
+---
+
+## 7. References
+
+- Abe, A. *et al.* (2012) Genome sequencing reveals agronomically important loci in rice using MutMap. *Nat. Biotechnol.* 30: 174–178.
+- Fekih, R. *et al.* (2013) MutMap+: genetic mapping and mutant identification without crossing in rice. *PLoS ONE* 8: e68529.
+- Huang, L., Tang, W., Bu, S., and Wu, W. (2020) BRM: a statistical method for QTL mapping based on bulked segregant analysis by deep sequencing. *Bioinformatics* 36: 2150–2156.
+- Huang, L., Tang, W., and Wu, W. (2022) Optimization of BSA-seq experiment for QTL mapping. *G3* 12: jkab370.
+- James, G. V. *et al.* (2013) User guide for mapping-by-sequencing in *Arabidopsis*. *Genome Biol.* 14: R61.
+- Magwene, P. M., Willis, J. H., and Kelly, J. K. (2011) The statistics of bulk segregant analysis using next generation sequencing. *PLoS Comput. Biol.* 7: e1002255.
+- Mansfeld, B. N., and Grumet, R. (2018) QTLseqr: an R package for bulk segregant analysis with next-generation sequencing. *Plant Genome* 11: 180006.
+- Sugihara, Y. *et al.* (2022) High-performance pipeline for MutMap and QTL-seq. *PeerJ* 10: e13170.
+- Takagi, H. *et al.* (2013) QTL-seq: rapid mapping of quantitative trait loci in rice by whole genome resequencing of DNA from two bulked populations. *Plant J.* 74: 174–183.
+- Zhang, J., and Panthee, D. R. (2020) PyBSASeq: a novel, simple, and effective algorithm for BSA-Seq data analysis. *G3* 10: 1471–1479.
