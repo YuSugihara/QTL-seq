@@ -41,11 +41,15 @@ Suppose you pool just $N = 2$ $\text{F}_2$ plants ($2N = 4$ chromosomes) and seq
 - **Stage 1:** The number of mutant alleles $K \in \{0, 1, 2, 3, 4\}$ in the pool follows $\text{Binomial}(4, 0.5)$, giving pool probabilities `[6.25%, 25.00%, 37.50%, 25.00%, 6.25%]` (`f = 0, 0.25, 0.50, 0.75, 1.00`).
 - **Stage 2:** What is the chance that all 4 sequencing reads carry the mutant allele (`SNP-index = 1.00`) by pure chance? You weight $f^4$ across those five pool states:
 
-$$\Pr(X = 4) = 0.0625(0^4) + 0.25(0.25^4) + 0.375(0.50^4) + 0.25(0.75^4) + 0.0625(1^4) = \mathbf{16.60\%}$$
+$$
+\Pr(X = 4) = 0.0625(0^4) + 0.25(0.25^4) + 0.375(0.50^4) + 0.25(0.75^4) + 0.0625(1^4) = 0.166016 \approx 16.60\%
+$$
 
 Doing the same arithmetic for $X = 0, 1, 2, 3$ gives the complete exact distribution `[16.60%, 21.09%, 24.61%, 21.09%, 16.60%]`. In general form, the marginal read-count probability $q(x)$ at depth $D$ is:
 
-$$f_k = \frac{k}{2N}, \qquad q(x) = \sum_{k=0}^{2N} \Pr(K = k) \, \binom{D}{x} f_k^x (1 - f_k)^{D - x}$$
+$$
+f_k = \frac{k}{2N}, \qquad q(x) = \sum_{k=0}^{2N} \Pr(K = k) \, \binom{D}{x} f_k^x (1 - f_k)^{D - x}
+$$
 
 where $f_k = 0$ puts weight only on $x = 0$ and $f_k = 1$ puts weight only on $x = D$. Mathematically, this is the exact infinite-replicate limit ($N_{\text{rep}} \to \infty$) of the traditional Monte Carlo simulation, with zero sampling noise.
 
@@ -137,11 +141,15 @@ When exact cumulative probability lands just above `95%` or `99%`, minor Monte C
 
 Exact variance decomposition clarifies why deeper sequencing yields diminishing returns once read noise drops below biological pool noise (**Fig. 2**). For any symmetric selfing generation $\text{F}_n$ with heterozygosity $h = 2^{-(n-1)}$, total variance of single-bulk $\text{SNP-index} = S$ splits into two additive terms:
 
-$$\text{Var}(S) = \underbrace{\frac{1 - h}{4N}}_{\text{Stage 1: plant sampling}} + \underbrace{\frac{\frac{1}{4} - \frac{1 - h}{4N}}{D}}_{\text{Stage 2: read sampling}}$$
+$$
+\text{Var}(S) = \underbrace{\frac{1 - h}{4N}}_{\text{Stage 1: plant sampling}} + \underbrace{\frac{\frac{1}{4} - \frac{1 - h}{4N}}{D}}_{\text{Stage 2: read sampling}}
+$$
 
 Equating both terms yields a simple rule of thumb for the **crossover depth $D^*$** where plant-pool noise and read noise each contribute `50%`:
 
-$$D^* = \frac{N}{1 - h} - 1$$
+$$
+D^* = \frac{N}{1 - h} - 1
+$$
 
 - **In $\text{F}_2$ ($h = 0.5$) with 20 plants:** $D^* = 39\times$ (**Fig. 2A**). By $30\times$, plant sampling already accounts for `43%` of total variance; raising depth from `30×` to `1,000×` lowers exact `p99` only from `0.767` to `0.686`. Increasing bulk size $N$ is required to push background thresholds lower.
 - **In complete RILs ($h = 0$) with 20 plants:** Stage 1 variance doubles, so plant sampling hits `50%` at half the depth ($D^* = 19\times$) and reaches `84%` by `100×`. Accordingly, two-bulk $|\Delta\text{SNP-index}|$ cutoffs at fixed depth ($D = 30\times$, $N = 20$, $m = 0.0$) increase from `0.433` ($\text{F}_2$) to `0.500` (RIL), while lower donor allele frequencies in backcrosses yield tighter cutoffs (`0.333` in $\text{BC}_1$, `0.233` in $\text{BC}_3$; **Fig. 2B**).
