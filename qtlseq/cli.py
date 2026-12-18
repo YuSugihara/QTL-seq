@@ -254,6 +254,9 @@ def build_qtlseq_parser():
                         help='Use low-memory BWT indexing (minibwa index -l).')
     parser.add_argument('--skip-indels', action='store_true', default=False,
                         help='Skip INDEL calling in bcftools mpileup (-I).')
+    parser.add_argument('--no-markdup', dest='skip_markdup',
+                        action='store_true', default=False,
+                        help='Skip PCR duplicate removal (samtools markdup -r); recommended for amplicon / dpMIG-seq / RAD-seq data.')
     _add_shared_analysis_args(parser)
     parser.add_argument('-v', '--version', action='version', version='%(prog)s {}'.format(__version__))
     return parser
@@ -342,6 +345,7 @@ def validate_qtlseq_args(args):
         aligner=args.aligner,
         minibwa_low_mem=args.minibwa_low_mem,
         skip_indels=args.skip_indels,
+        skip_markdup=args.skip_markdup,
         fig_width=args.fig_width,
         fig_height=args.fig_height,
         white_space=args.white_space,

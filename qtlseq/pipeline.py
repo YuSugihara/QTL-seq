@@ -122,6 +122,7 @@ class PipelineConfig:
     aligner: str = 'minibwa'
     minibwa_low_mem: bool = False
     skip_indels: bool = False
+    skip_markdup: bool = False
     fig_width: float = 6.1
     fig_height: float = 2.7
     white_space: float = 0.9
@@ -324,6 +325,14 @@ def _check_and_save_resume_state(out_dir, state, has_fastqs, resume):
                                 )
                             )
                             sys.exit(1)
+                    if bool(prev.get('skip_markdup', False)) != bool(state.get('skip_markdup', False)):
+                        sys.stderr.write(
+                            '{} Error: Cannot --resume existing BAMs with changed "skip_markdup" ({} -> {}). '
+                            'Remove stale BAMs or use a new output directory.\n\n'.format(
+                                timestamp(), bool(prev.get('skip_markdup', False)), bool(state.get('skip_markdup', False))
+                            )
+                        )
+                        sys.exit(1)
                 if has_fastqs and any_bam and prev.get('aligner') != state['aligner']:
                     sys.stderr.write(
                         '{} Error: Cannot --resume existing BAMs with different --aligner ("{}" -> "{}").\n\n'.format(
@@ -720,6 +729,7 @@ def run_full_pipeline(cfg: PipelineConfig):
         'min_bq': cfg.min_bq,
         'adjust_mq': cfg.adjust_mq,
         'skip_indels': cfg.skip_indels,
+        'skip_markdup': bool(cfg.skip_markdup),
         'max_depth': cfg.max_depth,
     }
     prev_state = _check_and_save_resume_state(cfg.out, state, has_fastqs=has_fastqs, resume=cfg.resume)
@@ -828,8 +838,13 @@ def run_full_pipeline(cfg: PipelineConfig):
                     align_sample(cfg.aligner, sym_ref, r1, r2, cfg.out, sample_id, cfg.threads, cfg.mem)
                 )
 
-            print(timestamp(), 'Preparing sorted deduplicated BAM for {}.'.format(label), flush=True)
-            out_bam = prepare_bam(cfg.out, label, cfg.threads, cfg.mem, chunk_bams=chunk_bams)
+            if cfg.skip_markdup:
+                print(timestamp(), 'Preparing sorted BAM (skipping markdup) for {}.'.format(label), flush=True)
+            else:
+                print(timestamp(), 'Preparing sorted deduplicated BAM for {}.'.format(label), flush=True)
+            out_bam = prepare_bam(
+                cfg.out, label, cfg.threads, cfg.mem, chunk_bams=chunk_bams, skip_markdup=cfg.skip_markdup
+            )
 
         final_bams.append(out_bam)
         bam_qc_dict[label] = collect_bam_metrics(
@@ -839,9 +854,10 @@ def run_full_pipeline(cfg: PipelineConfig):
             min_mq=cfg.min_mq,
             min_depth=bam_min_depth,
             max_depth=bam_max_depth,
-            markdup_stats_path=os.path.join(cfg.out, 'logs', '.cache', '{}.markdup.stats'.format(label)),
+            markdup_stats_path=None if cfg.skip_markdup else os.path.join(cfg.out, 'logs', '.cache', '{}.markdup.stats'.format(label)),
             prefilter_stats_path=os.path.join(cfg.out, 'logs', '.cache', '{}.prefilter.flagstat.json'.format(label)),
             cache_path=os.path.join(cfg.out, 'logs', '.cache', '{}.bam_qc.json'.format(label)),
+            skip_markdup=cfg.skip_markdup,
         )
 
     if trim_info_by_sample:
@@ -928,6 +944,7 @@ def run_full_pipeline(cfg: PipelineConfig):
             'min_bq': cfg.min_bq,
             'adjust_mq': cfg.adjust_mq,
             'skip_indels': cfg.skip_indels,
+            'skip_markdup': bool(cfg.skip_markdup),
         },
     }
     return run_plot_pipeline(plot_cfg, upstream_qc=upstream_qc)

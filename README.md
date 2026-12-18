@@ -117,6 +117,7 @@ pip install git+https://github.com/YuSugihara/QTL-seq.git
 - In **`--pop BC`** (backcross) mode, `-p / --parent` must be the **recurrent parent**, and `-m / --min-SNPindex` defaults to `0.0` (vs `0.3` for `Fn`).
 - **`auto` parameter tuning (default)**: `-d / --min-depth`, `-D / --max-depth`, `-w / --window`, `-s / --step`, `--min-contig-len`, and `fastp -l` default to `auto` and scale from sample depth, chromosome length, variant density, and read length; resolved parameters and reasons are recorded in `summary.json` and `qc/qc_summary.tsv` (pass `--no-auto-params` to force classic fixed defaults `-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0`, with out-of-band QC warnings).
 - FASTQ inputs are trimmed with `fastp` by default (`--no-trim` skips trimming; `--null-method` defaults to `exact`, with legacy simulation via `--null-method sim`). For statistical details and bulk-size / read-depth lookup tables, see [docs/exact_null_thresholds.md](docs/exact_null_thresholds.md).
+- For amplicon-based or targeted sequencing libraries where read coordinates align identically across independent templates (such as dpMIG-seq or RAD-seq), pass `--no-markdup` to skip `samtools markdup -r`.
 - Small contigs excluded by `--min-contig-len` are grouped cleanly into the `Other (N)` summary bin on the Manhattan plot while remaining in all TSV tables.
 
 <details>
@@ -157,6 +158,7 @@ options:
   --aligner             Read aligner (minibwa, bwa, bwa-mem2). [minibwa]
   --minibwa-low-mem     Use low-memory BWT indexing (minibwa index -l).
   --skip-indels         Skip INDEL calling in bcftools mpileup (-I).
+  --no-markdup          Skip PCR duplicate removal (samtools markdup -r); recommended for amplicon / dpMIG-seq / RAD-seq data.
   -g , --gff            Built-in GFF3/GTF annotation (no Java/SnpEff required).
   -e , --snpEff         Optional legacy SnpEff database name (writes *.snpEff.vcf).
   --chroms              Comma-separated contig names to include in plots.

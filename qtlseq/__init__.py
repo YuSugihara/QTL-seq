@@ -1,6 +1,6 @@
 """QTL-seq v3: high-performance bulked segregant analysis pipeline and library API."""
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 
 from qtlseq.annotate import VariantAnnotator
 from qtlseq.index import VariantFilter

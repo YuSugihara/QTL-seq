@@ -2,6 +2,15 @@
 
 All notable changes to **QTL-seq** are documented in this file.
 
+## [3.0.1] - 2026-12-18
+
+### Added
+- **`--no-markdup` option**: Allows skipping PCR duplicate removal (`samtools markdup -r`) during BAM preparation for both FASTQ and BAM inputs, preventing depth collapse in amplicon / dpMIG-seq / RAD-seq libraries where independent reads share identical start/end coordinates.
+- **`--no-markdup` safety & QC integration**: Enforces fail-closed `--resume` validation if `--no-markdup` changes with existing BAMs, keeps BAM QC cache keys backward-compatible while separating skipped-markdup caches, records `markdup = skipped` in `qc/qc_summary.tsv`, and warns with a `--no-markdup` suggestion when normal runs detect >70% duplicate reads.
+
+### Improved
+- **Bundled `SNPindexViewer` layout & QC polish**: Increased spacing/gutters between workbench panes and dock cards while preserving the single-screen `1440×900` fit, wrapped long cells cleanly in the QC `Auto-Parameter Provenance` table, and displayed `Skipped` in the BAM QC table when `markdup` was bypassed.
+
 ## [3.0.0] - 2026-11-29
 
 ### Breaking Changes / Migration from v2.x

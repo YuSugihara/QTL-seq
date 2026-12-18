@@ -216,6 +216,7 @@ def collect_bam_metrics(
     markdup_stats_path=None,
     prefilter_stats_path=None,
     cache_path=None,
+    skip_markdup=False,
 ):
     """Collect BAM alignment, coverage, and duplicate QC metrics using samtools stats & coverage."""
     cache_key = {
@@ -223,6 +224,8 @@ def collect_bam_metrics(
         'min_depth': int(min_depth),
         'max_depth': int(max_depth),
     }
+    if skip_markdup:
+        cache_key['skip_markdup'] = True
     if cache_path and os.path.isfile(cache_path) and os.path.isfile(bam_path):
         try:
             if os.path.getmtime(cache_path) >= os.path.getmtime(bam_path):
@@ -367,9 +370,12 @@ def collect_bam_metrics(
     }
     metrics.update(cov_q)
     metrics['_cache_key'] = cache_key
-    dup_info = parse_markdup_stats(markdup_stats_path)
-    if dup_info:
-        metrics.update(dup_info)
+    if skip_markdup:
+        metrics['markdup_skipped'] = True
+    else:
+        dup_info = parse_markdup_stats(markdup_stats_path)
+        if dup_info:
+            metrics.update(dup_info)
 
     if cache_path and stats_ok and cov_ok:
         try:
@@ -602,14 +608,28 @@ def diagnose_parameters(qc_metrics, params, tool='qtlseq', auto_meta=None):
                     'suggested_value': None,
                 })
         if dup_rate is not None and float(dup_rate) > 0.30:
-            warnings_out.append({
-                'severity': 'warning',
-                'stage': 'bam',
-                'sample': label,
-                'parameter': 'library',
-                'message': 'High PCR duplicate rate ({:.1f}%) removed by markdup.'.format(float(dup_rate) * 100.0),
-                'suggested_value': None,
-            })
+            dup_pct = float(dup_rate) * 100.0
+            if float(dup_rate) > 0.70:
+                warnings_out.append({
+                    'severity': 'warning',
+                    'stage': 'bam',
+                    'sample': label,
+                    'parameter': '--no-markdup',
+                    'message': (
+                        'High PCR duplicate rate ({:.1f}%) removed by markdup; '
+                        'if using amplicon / dpMIG-seq / RAD-seq reads, rerun with --no-markdup.'.format(dup_pct)
+                    ),
+                    'suggested_value': '--no-markdup',
+                })
+            else:
+                warnings_out.append({
+                    'severity': 'warning',
+                    'stage': 'bam',
+                    'sample': label,
+                    'parameter': 'library',
+                    'message': 'High PCR duplicate rate ({:.1f}%) removed by markdup.'.format(dup_pct),
+                    'suggested_value': None,
+                })
         if (mean_mapq is not None and float(mean_mapq) < min_mq - 5) or mq0_rate > 0.20:
             warnings_out.append({
                 'severity': 'warning',
@@ -903,6 +923,8 @@ def write_qc_outputs(out_dir, qc_data):
             rows.append(('fastq', sid, 'gc_content', fq.get('gc_content'), 'sampled GC fraction'))
 
     for label, bm in (qc_data.get('bam') or {}).items():
+        if bm.get('markdup_skipped'):
+            rows.append(('bam', label, 'markdup', 'skipped', '--no-markdup'))
         for metric in (
             'total_reads', 'mapped_rate', 'properly_paired_rate', 'duplicate_rate',
             'insert_size_mean', 'mq0_rate', 'mean_mapq', 'mean_depth',

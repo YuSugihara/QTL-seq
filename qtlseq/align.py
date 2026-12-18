@@ -113,8 +113,8 @@ def _collect_prefilter_flagstat(bams, threads, out_json_path):
         pass
 
 
-def prepare_bam(out_dir, label, threads, mem, chunk_bams=None):
-    """Merge, fixmate/collate if needed, markdup, filter, and index per-sample BAMs."""
+def prepare_bam(out_dir, label, threads, mem, chunk_bams=None, skip_markdup=False):
+    """Merge, optionally deduplicate via markdup, filter, sort if needed, and index BAMs."""
     t_str = str(threads)
     bam_dir = os.path.join(out_dir, 'bam')
     samtools_log = os.path.join(out_dir, 'logs', 'samtools.log')
@@ -145,7 +145,33 @@ def prepare_bam(out_dir, label, threads, mem, chunk_bams=None):
     all_aligned = all(aligned_re.match(os.path.basename(p)) for p in bams)
 
     cmds = []
-    if all_aligned:
+    if skip_markdup:
+        if os.path.lexists(markdup_stats):
+            os.remove(markdup_stats)
+        if all_aligned:
+            if len(bams) == 1:
+                cmds.append([
+                    'samtools', 'view', '-b', '-@', t_str, '-f', '2', '-F', '2048', '-o', out_bam, bams[0]
+                ])
+            else:
+                cmds.append(['samtools', 'merge', '-u', '-@', t_str, '-'] + bams)
+                cmds.append([
+                    'samtools', 'view', '-b', '-@', t_str, '-f', '2', '-F', '2048', '-o', out_bam, '-'
+                ])
+        else:
+            if len(bams) == 1:
+                cmds.append([
+                    'samtools', 'view', '-u', '-@', t_str, '-f', '2', '-F', '2048', bams[0]
+                ])
+            else:
+                cmds.append(['samtools', 'merge', '-u', '-@', t_str, '-'] + bams)
+                cmds.append([
+                    'samtools', 'view', '-u', '-@', t_str, '-f', '2', '-F', '2048', '-'
+                ])
+            cmds.append([
+                'samtools', 'sort', '-@', t_str, '-m', mem, '-T', sort_tmp, '-o', out_bam, '-'
+            ])
+    elif all_aligned:
         if len(bams) == 1:
             cmds.append([
                 'samtools', 'markdup', '-u', '-r', '-f', markdup_stats,
@@ -157,6 +183,7 @@ def prepare_bam(out_dir, label, threads, mem, chunk_bams=None):
                 'samtools', 'markdup', '-u', '-r', '-f', markdup_stats,
                 '-@', t_str, '-T', markdup_tmp, '-', '-'
             ])
+        cmds.append(['samtools', 'view', '-b', '-@', t_str, '-f', '2', '-F', '2048', '-o', out_bam, '-'])
     else:
         if len(bams) == 1:
             cmds.append(['samtools', 'collate', '-u', '-O', '-@', t_str, '-T', collate_tmp, bams[0]])
@@ -168,8 +195,7 @@ def prepare_bam(out_dir, label, threads, mem, chunk_bams=None):
             ['samtools', 'sort', '-u', '-m', mem, '-@', t_str, '-T', sort_tmp, '-'],
             ['samtools', 'markdup', '-u', '-r', '-f', markdup_stats, '-@', t_str, '-T', markdup_tmp, '-', '-'],
         ])
-
-    cmds.append(['samtools', 'view', '-b', '-@', t_str, '-f', '2', '-F', '2048', '-o', out_bam, '-'])
+        cmds.append(['samtools', 'view', '-b', '-@', t_str, '-f', '2', '-F', '2048', '-o', out_bam, '-'])
 
     prefilter_json = os.path.join(out_dir, 'logs', '.cache', '{}.prefilter.flagstat.json'.format(label))
     _collect_prefilter_flagstat(bams, threads, prefilter_json)

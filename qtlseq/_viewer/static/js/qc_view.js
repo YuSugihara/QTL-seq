@@ -44,6 +44,7 @@
   }
 
   function fmtPct(x) {
+    if (x === null || x === undefined || x === "") return "—";
     return Number.isFinite(Number(x)) ? `${(Number(x) * 100).toFixed(2)}%` : "—";
   }
 
@@ -710,7 +711,7 @@
                 <td class="mono"><strong>${esc(b.label || name)}</strong></td>
                 <td class="mono">${fmtInt(b.total_reads)}</td>
                 <td class="mono">${fmtPct(b.properly_paired_rate)}</td>
-                <td class="mono">${fmtPct(b.duplicate_rate)}</td>
+                <td class="mono">${b.markdup_skipped ? "Skipped" : fmtPct(b.duplicate_rate)}</td>
                 <td class="mono"><strong>${fmtNum(b.mean_depth)}×</strong></td>
                 <td class="mono">${fmtNum(b.depth_median_covered)}× (${fmtNum(b.depth_p5)}–${fmtNum(b.depth_p95)}×)</td>
                 <td class="mono">${fmtNum(b.covered_pct)}%</td>
@@ -734,7 +735,7 @@
         <div class="qc-kpi"><span>Total VCF Records</span><strong class="mono">${fmtInt(totalVcf)}</strong></div>
         <div class="qc-kpi"><span>Kept Variants</span><strong class="mono">${fmtInt(keptVars)}</strong>${keptSnps !== null ? `<small class="muted">${fmtInt(keptSnps)} SNPs · ${fmtInt(keptIndels)} INDELs</small>` : ""}</div>
         <div class="qc-kpi"><span>Sliding Windows</span><strong class="mono">${fmtInt(analysis.allWindows.length)}</strong><small class="muted">Active live view</small></div>
-        <div class="qc-kpi"><span>Candidate Loci</span><strong class="mono">${fmtInt(analysis.intervals.length)}</strong><small class="muted">${analysis.intervals.filter((i) => i.isP99).length} regions reaching p99</small></div>
+        <div class="qc-kpi"><span>Candidate Loci</span><strong class="mono">${fmtInt(analysis.intervals.length)}</strong><small class="muted">${(() => { const n = analysis.intervals.filter((i) => i.isP99).length; return `${n} ${n === 1 ? "region" : "regions"} reaching p99`; })()}</small></div>
       </div>
 
       <article class="card">
@@ -745,7 +746,7 @@
         ${reproCmd ? `<pre class="qc-cmd-box mono">${esc(reproCmd)}</pre>` : ""}
         ${paramRows ? `
           <div class="table-scroll">
-            <table class="data-table">
+            <table class="data-table data-table-wrap">
               <thead><tr><th>Parameter</th><th>Requested</th><th>Resolved</th><th>Auto Rationale</th></tr></thead>
               <tbody>${paramRows}</tbody>
             </table>
