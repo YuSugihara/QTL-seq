@@ -8,7 +8,7 @@
   <meta name="description" content="Editorial split-pane genomics workbench and local CLI viewer for MutMap, MutMap+, and QTL-seq: Okabe-Ito SNP-index / delta-SNP-index plots, aligned GFF3 gene/exon track, ranked causal candidates, and QC provenance.">
   <meta name="theme-color" content="#181d24">
   <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=3.0.1">
 </head>
 <body>
   <header class="topbar">
@@ -153,15 +153,15 @@
             <strong class="demo-title">Hit1917-pl1 Pale-Green Mutant (Chr 10 · <em>CAO</em>)</strong>
             <div class="demo-thumb-frame">
               <svg class="demo-thumb" viewBox="0 0 264 56" aria-hidden="true">
-                <rect class="thumb-frame" x="28" y="4" width="232" height="48" rx="2"/>
-                <text class="thumb-tick" x="23" y="9" text-anchor="end">1.0</text>
-                <text class="thumb-tick" x="23" y="31" text-anchor="end">0.5</text>
-                <text class="thumb-tick" x="23" y="52" text-anchor="end">0.0</text>
-                <line class="thumb-baseline" x1="28" y1="28" x2="260" y2="28"/>
-                <line class="thumb-p99" x1="28" y1="9" x2="260" y2="9"/>
-                <line class="thumb-p95" x1="28" y1="15" x2="260" y2="15"/>
-                <path class="thumb-peak-fill" d="M206 15 L212 11 L219 7 L226 10 L232 15 Z"/>
-                <path class="thumb-curve" d="M30 29 L42 26 L54 31 L66 25 L78 29 L90 27 L102 32 L114 26 L126 28 L138 24 L150 29 L162 27 L174 30 L186 25 L196 23 L206 15 L212 11 L219 7 L226 10 L232 15 L240 26 L250 29 L258 27"/>
+                <rect class="thumb-frame" x="28" y="4" width="232" height="48" rx="2" fill="none" stroke="#e3e7ed" stroke-width="1"/>
+                <text class="thumb-tick" x="23" y="9" text-anchor="end" fill="#7b8796" font-size="8.5" font-family="monospace">1.0</text>
+                <text class="thumb-tick" x="23" y="31" text-anchor="end" fill="#7b8796" font-size="8.5" font-family="monospace">0.5</text>
+                <text class="thumb-tick" x="23" y="52" text-anchor="end" fill="#7b8796" font-size="8.5" font-family="monospace">0.0</text>
+                <line class="thumb-baseline" x1="28" y1="28" x2="260" y2="28" stroke="#cbd3de" stroke-width="1" stroke-dasharray="3 2"/>
+                <line class="thumb-p99" x1="28" y1="9" x2="260" y2="9" stroke="#0072b2" stroke-width="1"/>
+                <line class="thumb-p95" x1="28" y1="15" x2="260" y2="15" stroke="#009e73" stroke-width="1" stroke-dasharray="3 2"/>
+                <path class="thumb-peak-fill" d="M206 15 L212 11 L219 7 L226 10 L232 15 Z" fill="rgba(213, 94, 0, 0.09)"/>
+                <path class="thumb-curve" d="M30 29 L42 26 L54 31 L66 25 L78 29 L90 27 L102 32 L114 26 L126 28 L138 24 L150 29 L162 27 L174 30 L186 25 L196 23 L206 15 L212 11 L219 7 L226 10 L232 15 L240 26 L250 29 L258 27" fill="none" stroke="#d55e00" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </div>
             <span class="demo-meta">12 chrs + 5 contigs · 2,582 variants · Chr 10 GFF3</span>
@@ -178,17 +178,17 @@
             <strong class="demo-title">Nortai × Hitomebore RIL Blast QTL (Chr 6)</strong>
             <div class="demo-thumb-frame">
               <svg class="demo-thumb" viewBox="0 0 264 56" aria-hidden="true">
-                <rect class="thumb-frame" x="28" y="4" width="232" height="48" rx="2"/>
-                <text class="thumb-tick" x="23" y="9" text-anchor="end">+1</text>
-                <text class="thumb-tick" x="23" y="31" text-anchor="end">0</text>
-                <text class="thumb-tick" x="23" y="52" text-anchor="end">−1</text>
-                <line class="thumb-baseline" x1="28" y1="28" x2="260" y2="28"/>
-                <line class="thumb-p99" x1="28" y1="9" x2="260" y2="9"/>
-                <line class="thumb-p95" x1="28" y1="15" x2="260" y2="15"/>
-                <line class="thumb-p95" x1="28" y1="41" x2="260" y2="41"/>
-                <line class="thumb-p99" x1="28" y1="47" x2="260" y2="47"/>
-                <path class="thumb-peak-fill" d="M118 41 L125 46 L132 49 L139 45 L146 41 Z"/>
-                <path class="thumb-curve" d="M30 27 L42 30 L54 25 L66 29 L78 27 L90 31 L102 28 L111 33 L118 41 L125 46 L132 49 L139 45 L146 41 L156 31 L168 27 L180 29 L192 25 L204 28 L216 26 L228 30 L240 27 L258 28"/>
+                <rect class="thumb-frame" x="28" y="4" width="232" height="48" rx="2" fill="none" stroke="#e3e7ed" stroke-width="1"/>
+                <text class="thumb-tick" x="23" y="9" text-anchor="end" fill="#7b8796" font-size="8.5" font-family="monospace">+1</text>
+                <text class="thumb-tick" x="23" y="31" text-anchor="end" fill="#7b8796" font-size="8.5" font-family="monospace">0</text>
+                <text class="thumb-tick" x="23" y="52" text-anchor="end" fill="#7b8796" font-size="8.5" font-family="monospace">−1</text>
+                <line class="thumb-baseline" x1="28" y1="28" x2="260" y2="28" stroke="#cbd3de" stroke-width="1" stroke-dasharray="3 2"/>
+                <line class="thumb-p99" x1="28" y1="9" x2="260" y2="9" stroke="#0072b2" stroke-width="1"/>
+                <line class="thumb-p95" x1="28" y1="15" x2="260" y2="15" stroke="#009e73" stroke-width="1" stroke-dasharray="3 2"/>
+                <line class="thumb-p95" x1="28" y1="41" x2="260" y2="41" stroke="#009e73" stroke-width="1" stroke-dasharray="3 2"/>
+                <line class="thumb-p99" x1="28" y1="47" x2="260" y2="47" stroke="#0072b2" stroke-width="1"/>
+                <path class="thumb-peak-fill" d="M118 41 L125 46 L132 49 L139 45 L146 41 Z" fill="rgba(213, 94, 0, 0.09)"/>
+                <path class="thumb-curve" d="M30 27 L42 30 L54 25 L66 29 L78 27 L90 31 L102 28 L111 33 L118 41 L125 46 L132 49 L139 45 L146 41 L156 31 L168 27 L180 29 L192 25 L204 28 L216 26 L228 30 L240 27 L258 28" fill="none" stroke="#d55e00" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </div>
             <span class="demo-meta">12 chrs + 10 contigs · 12.2k variants · Chr 6 GFF3</span>
@@ -410,8 +410,8 @@
   <script data-viewer-bundle="1" src="js/genome_view.js"></script>
   <script data-viewer-bundle="1" src="js/gene_track.js"></script>
   <script data-viewer-bundle="1" src="js/table_view.js"></script>
-  <script data-viewer-bundle="1" src="js/qc_view.js"></script>
-  <script data-viewer-bundle="1" src="js/exporter.js"></script>
+  <script data-viewer-bundle="1" src="js/qc_view.js?v=3.0.1"></script>
+  <script data-viewer-bundle="1" src="js/exporter.js?v=3.0.1"></script>
   <script data-viewer-bundle="1" src="js/app.js"></script>
 </body>
 </html>

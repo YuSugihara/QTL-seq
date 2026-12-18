@@ -198,7 +198,8 @@
   }
 
   async function fetchBundleAssets() {
-    const cssText = await fetch("css/style.css").then((r) => {
+    const cssHref = document.querySelector('link[rel="stylesheet"][href^="css/style.css"]')?.getAttribute("href") || "css/style.css";
+    const cssText = await fetch(cssHref).then((r) => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return r.text();
     });
@@ -254,7 +255,7 @@
     const loadOtherBtn = docClone.querySelector("#btn-load-other");
     if (loadOtherBtn) loadOtherBtn.setAttribute("hidden", "");
 
-    const linkedCss = docClone.querySelector('link[rel="stylesheet"][href="css/style.css"]');
+    const linkedCss = docClone.querySelector('link[rel="stylesheet"][href^="css/style.css"]');
     const bundleEls = docClone.querySelectorAll("script[data-viewer-bundle][src]");
     if (linkedCss && bundleEls.length > 0) {
       const assets = await fetchBundleAssets();

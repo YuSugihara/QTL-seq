@@ -888,7 +888,7 @@ def build_offline_html(
     with open(css_path, "r", encoding="utf-8") as fh:
         css_text = re.sub(r"</style", r"<\/style", fh.read(), flags=re.IGNORECASE)
     html = re.sub(
-        r'<link\s+rel=["\']stylesheet["\']\s+href=["\']css/style\.css["\']\s*/?>',
+        r'<link\s+rel=["\']stylesheet["\']\s+href=["\']css/style\.css(?:\?[^"\']*)?["\']\s*/?>',
         lambda _m: f"<style>\n{css_text}\n</style>",
         html,
         count=1,
@@ -903,7 +903,7 @@ def build_offline_html(
 
     def _replace_script(match):
         nonlocal injected_data
-        rel_src = match.group(1).lstrip("/")
+        rel_src = match.group(1).split("?", 1)[0].lstrip("/")
         script_path = os.path.join(resolved_static, rel_src)
         with open(script_path, "r", encoding="utf-8") as fh:
             js_text = re.sub(r"</script", r"<\/script", fh.read(), flags=re.IGNORECASE)
